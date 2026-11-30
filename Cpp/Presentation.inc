@@ -507,7 +507,12 @@ static void plain(NSButton *button, NSString *name) {
         self.editButtons[i].hidden = !has;
     self.follow.hidden = !has;
     self.amplitude.hidden = !has;
-    self.wave.frame = NSMakeRect(0, has ? 236 : 138, side, std::max(100., t - (has ? 276 : 138)));
+    BOOL showKeys =
+        has && (self.owner->editor.state.audio.keys.analysed || self.owner.analysingKeys);
+    self.keyLane.hidden = !showKeys;
+    self.keyLane.frame = NSMakeRect(0, 236, side, 58);
+    double waveTop = has ? (showKeys ? 294 : 236) : 138;
+    self.wave.frame = NSMakeRect(0, waveTop, side, std::max(100., t - waveTop - (has ? 40 : 0)));
     double zx[] = {18, 44, 74, 120};
     for (int i = 0; i < 4; ++i)
         self.editButtons[i].frame = NSMakeRect(zx[i], t - 31, i < 2 ? 16 : 40, 22);
@@ -617,6 +622,12 @@ static void plain(NSButton *button, NSString *name) {
 }
 - (void)refresh {
     auto &a = self.owner->editor;
+    if (!self.keyLane) {
+        self.keyLane = [[SKKeyLane alloc] initWithFrame:NSZeroRect];
+        self.keyLane.owner = self.owner;
+        [self addSubview:self.keyLane positioned:NSWindowBelow relativeTo:self.busyOverlay];
+    }
+    self.keyLane.needsDisplay = YES;
     self.fileLabel.stringValue = self.owner.fileName;
     NSString *codec =
         self.owner->source ? ns(self.owner->source->encoding.label()) : @"WAV · 24-bit";

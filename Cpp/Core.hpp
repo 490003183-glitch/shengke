@@ -49,11 +49,40 @@ struct Marker {
     Frame frame;
     std::string name;
 };
+struct MusicalKey {
+    int tonic = -1; // C=0 ... B=11; -1 means unknown, never assume C for silence.
+    bool minor = false;
+    bool known() const {
+        return tonic >= 0 && tonic < 12;
+    }
+    bool operator==(const MusicalKey &k) const {
+        return tonic == k.tonic && minor == k.minor;
+    }
+    bool operator!=(const MusicalKey &k) const {
+        return !(*this == k);
+    }
+};
+struct KeyParameters {
+    double windowSeconds = 8, minimumSeconds = 4;
+};
+struct KeyRegion {
+    Range range;
+    MusicalKey key;
+    double confidence = 0; // Heuristic separation of QM profiles, not a calibrated probability.
+    bool confirmed = false;
+    uint64_t id = 0;
+};
+struct KeyMap {
+    KeyParameters parameters;
+    std::vector<KeyRegion> regions;
+    bool analysed = false, stale = false;
+};
 struct Document {
     double rate = 48000;
     int channels = 2;
     std::vector<Piece> pieces;
     std::vector<Marker> markers;
+    KeyMap keys;
     uint64_t revision;
     Document();
     static Document from(double rate, int channels, std::vector<float> samples);

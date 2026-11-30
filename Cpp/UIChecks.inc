@@ -1,4 +1,5 @@
 // Compiled only by check-cpp-ui.sh. Exercises this application's own AppKit objects.
+#include "KeyFixtures.hpp"
 #include <fstream>
 #include <iostream>
 
@@ -323,6 +324,192 @@
         waitPitch();
         check(editor.state.audio.revision == originalRevision && !self.panelOpen,
               "cancel in-flight pitch never commits later");
+        // Key analysis stays modeless, keeps applied settings, and rejects stale worker results.
+        editor.load(keyFixture({0, false}, 48000, 2, 18));
+        selectedKeyID = 0;
+        [self select:{0, 0}];
+        uint64_t keyAudioRevision = editor.state.audio.revision;
+        [self command:@47];
+        check(self.keyPanel.visible && !self.panelOpen && !self.busy && [self canEdit],
+              "Key parameter window is modeless while analysing");
+        uint64_t submitted = keyGeneration;
+        [self applyKeyAnalysis:nil];
+        check(keyGeneration == submitted, "analysis rejects duplicate submissions");
+        [self select:{24000, 72000}];
+        [self command:@30];
+        check(self.playing, "wave selection and playback remain usable during Key analysis");
+        auto waitKey = [&] {
+            for (int i = 0; self.analysingKeys && i < 1000; ++i)
+                spin(.02);
+            check(!self.analysingKeys, "QM worker finishes");
+        };
+        waitKey();
+        [self stop];
+        check(editor.state.audio.keys.analysed && editor.state.audio.revision == keyAudioRevision &&
+                  self.keyPanel.visible,
+              "analysis creates regions without modifying audio or closing window");
+        auto applied = editor.state.audio.keys.parameters;
+        [self.keyPanel makeFirstResponder:nil];
+        self.keyWindowField.stringValue = @"5";
+        spin(.05);
+        check(editor.state.audio.keys.parameters.windowSeconds == applied.windowSeconds &&
+                  !self.analysingKeys,
+              "editing analysis seconds does not auto-submit");
+        [self.keyApply performClick:nil];
+        waitKey();
+        check(editor.state.audio.keys.parameters.windowSeconds == 5 && self.keyPanel.visible,
+              "Apply commits analysis seconds and keeps floating window open");
+        check(self.keyIndicator.doubleValue == 100,
+              "completed analysis progress reaches 100 percent");
+        auto region = editor.state.audio.keys.regions.front();
+        [self.root layoutSubtreeIfNeeded];
+        auto laneEvent = [&](NSEventType type, Frame frame) {
+            NSPoint point =
+                [self.root.keyLane convertPoint:NSMakePoint([self.root.wave xAt:frame], 25)
+                                         toView:nil];
+            return [NSEvent mouseEventWithType:type
+                                      location:point
+                                 modifierFlags:0
+                                     timestamp:NSProcessInfo.processInfo.systemUptime
+                                  windowNumber:self.window.windowNumber
+                                       context:nil
+                                   eventNumber:0
+                                    clickCount:1
+                                      pressure:1];
+        };
+        [self.root.keyLane mouseDown:laneEvent(NSEventTypeLeftMouseDown,
+                                               (region.range.begin + region.range.end) / 2)];
+        [self.root.keyLane
+            mouseUp:laneEvent(NSEventTypeLeftMouseUp, (region.range.begin + region.range.end) / 2)];
+        check(editor.state.selection.begin == region.range.begin &&
+                  editor.state.selection.end == region.range.end,
+              "clicking Key region selects its audio");
+        [self.keyPanel makeFirstResponder:nil];
+        self.keyCorrection.stringValue = @"A minor";
+        self.keyStart.stringValue = @"1";
+        self.keyEnd.stringValue = @"3";
+        [self.keyConfirm performClick:nil];
+        auto findConfirmed = [&] {
+            for (auto &r : editor.state.audio.keys.regions)
+                if (r.id == region.id && r.confirmed && r.key == MusicalKey{9, true} &&
+                    r.range.begin == 48000 && r.range.end == 144000)
+                    return true;
+            return false;
+        };
+        check(findConfirmed() && [self.keyRegionInfo.stringValue containsString:@"1=C · 6=A"],
+              "manual Key and boundaries show correct minor numbered notation");
+        [self.keyPanel makeFirstResponder:nil];
+        self.keyMinimumField.stringValue = @"2";
+        [self.keyApply performClick:nil];
+        waitKey();
+        check(findConfirmed(), "new analysis preserves manually confirmed region");
+        [self.root.keyLane mouseDown:laneEvent(NSEventTypeLeftMouseDown, 144000)];
+        [self.root.keyLane mouseDragged:laneEvent(NSEventTypeLeftMouseDragged, 168000)];
+        [self.root.keyLane mouseUp:laneEvent(NSEventTypeLeftMouseUp, 168000)];
+        check(editor.state.selection.begin == 48000 &&
+                  std::abs(editor.state.selection.end - 168000) <= 1,
+              "dragging Key boundary changes selected range through mouse events");
+        [self command:@20];
+        check(findConfirmed(), "Key boundary drag can be undone");
+        [self.keyPanel close];
+        auto savedRegions = editor.state.audio.keys.regions.size();
+        [self showKeyAnalysis];
+        check(!self.analysingKeys && self.keyWindowField.doubleValue == 5 &&
+                  self.keyMinimumField.doubleValue == 2 &&
+                  editor.state.audio.keys.regions.size() == savedRegions,
+              "reopening Key window restores applied settings and results");
+        [self.root layoutSubtreeIfNeeded];
+        snapshot(@"key-regions.png");
+        auto snapshotPanel = [&](NSPanel *panel, NSString *name) {
+            [panel.contentView layoutSubtreeIfNeeded];
+            spin(.1);
+            [panel.contentView displayIfNeeded];
+            NSBitmapImageRep *image =
+                [panel.contentView bitmapImageRepForCachingDisplayInRect:panel.contentView.bounds];
+            [panel.contentView cacheDisplayInRect:panel.contentView.bounds toBitmapImageRep:image];
+            check([[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                      writeToFile:[self.renderPath.stringByDeletingLastPathComponent
+                                      stringByAppendingPathComponent:name]
+                       atomically:YES],
+                  str(name).c_str());
+        };
+        snapshotPanel(self.keyPanel, @"key-parameters.png");
+        [self command:@46];
+        check(!self.keyPanel.visible && self.pitchPanel.visible,
+              "Key floating window does not cover transpose sheet");
+        [self cancelTranspose:nil];
+        check(self.keyPanel.visible, "closing transpose returns to Key floating window");
+        [self.keyPanel makeFirstResponder:nil];
+        [self.keyApply performClick:nil];
+        editor.load(demo());
+        [self refresh];
+        waitKey();
+        check(!editor.state.audio.keys.analysed,
+              "analysis of previous audio never overwrites newly loaded audio");
+        [self.keyPanel close];
+        editor.state.audio.keys.analysed = true;
+        editor.state.audio.keys.regions = {{{0, 432000}, {0, false}, 1, true, 9001},
+                                           {{432000, 864000}, {7, false}, 1, true, 9002}};
+        [self select:{0, 432000}];
+        [self command:@46];
+        [self.pitchPanel makeFirstResponder:nil];
+        [self.pitchMode selectItemAtIndex:1];
+        self.pitchSource.stringValue = @"C major";
+        self.pitchTarget.stringValue = @"D major";
+        [self updatePitchSummary];
+        check([self currentPitchPlan][0].semitones == 2 &&
+                  [self.pitchStatus.stringValue containsString:@"+2"],
+              "target Key shows computed semitone shift");
+        self.pitchTarget.stringValue = @"D minor";
+        [self updatePitchSummary];
+        check(!self.pitchApply.enabled, "major-minor conversion is blocked before execution");
+        self.pitchTarget.stringValue = @"D major";
+        [self.pitchScope selectItemAtIndex:1];
+        [self.pitchMode selectItemAtIndex:2];
+        [self updatePitchSummary];
+        auto normPlan = [self currentPitchPlan];
+        check(normPlan.size() == 2 && normPlan[0].semitones == 2 && normPlan[1].semitones == -5,
+              "independent normalize option computes per-region shifts");
+        snapshotPanel(self.pitchPanel, @"target-key-transpose.png");
+        uint64_t beforeKeyPitch = editor.state.audio.revision;
+        [self.pitchApply performClick:nil];
+        waitPitch();
+        check(editor.state.audio.frames() == 864000 &&
+                  editor.state.audio.keys.regions[0].key == MusicalKey{2, false} &&
+                  editor.state.audio.keys.regions[1].key == MusicalKey{2, false},
+              "Execute transposition applies target keys without time stretch");
+        [self command:@20];
+        check(editor.state.audio.revision == beforeKeyPitch &&
+                  editor.state.audio.keys.regions[1].key == MusicalKey{7, false},
+              "one UI undo restores multi-region pitch and original keys");
+        for (int i = 0; self.scanningPlugins && i < 500; ++i)
+            spin(.02);
+        check(!self.scanningPlugins && self.pluginsMenu.numberOfItems == 6,
+              "Plugins menu contains AU, VST3, VST2 and refresh");
+        bool validInventory = true;
+        for (NSDictionary *row in self.installedPlugins)
+            validInventory &= [row[@"name"] length] > 0 && [row[@"format"] length] > 0;
+        check(validInventory, "plugin inventory contains names and formats");
+        std::cout << "PLUGIN_INVENTORY total=" << self.installedPlugins.count << std::endl;
+        NSString *pluginRoot = [self.renderPath.stringByDeletingLastPathComponent
+            stringByAppendingPathComponent:@"plugin-fixtures"];
+        for (NSString *ext in @[ @"component", @"vst", @"vst3" ]) {
+            NSString *contents = [pluginRoot
+                stringByAppendingPathComponent:[NSString
+                                                   stringWithFormat:@"Nested/Test.%@/Contents",
+                                                                    ext]];
+            [[NSFileManager defaultManager] createDirectoryAtPath:contents
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil
+                                                            error:nil];
+            [@{@"CFBundleName" : @"Test Fixture", @"CFBundleShortVersionString" : @"1.2"}
+                writeToFile:[contents stringByAppendingPathComponent:@"Info.plist"]
+                 atomically:YES];
+        }
+        auto fixtures = pluginInventory(@[ pluginRoot, pluginRoot ], false);
+        check(fixtures.count == 3,
+              "AU/VST2/VST3 bundle discovery deduplicates repeated roots without loading binaries");
+        [[NSFileManager defaultManager] removeItemAtPath:pluginRoot error:nil];
         editor.load(Document());
         check(![self validateMenuItem:pitchItem], "empty document disables transpose");
         self.fileName = @"未打开音频";

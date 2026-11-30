@@ -1,8 +1,8 @@
 # 声刻 · Shengke
 
-Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.7.0 — C++ development preview.**
+Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.8.0 — C++ development preview.**
 
-声刻是一款 Mac 单文件音频编辑器。编辑、文件读写与转调使用 C++17，原生窗口、菜单、拖放和播放录音通过 Objective-C++ 连接 macOS；新应用不编译 Swift。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
+声刻是一款 Mac 单文件音频编辑器。编辑、文件读写、调性识别与转调使用 C++17，原生窗口、菜单、拖放和播放录音通过 Objective-C++ 连接 macOS；新应用不编译 Swift。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
 
 `main` 为唯一现行实现，应用名为「声刻 C++」。Swift 源码、测试和构建入口已退役；历史版本可通过 Git 历史查阅。
 
@@ -16,11 +16,23 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 
 三个按钮始终保存完整文件。需要独立片段时，选中后按住选区内部拖到 Finder 文件夹，输出 WAV **48 kHz / 24-bit / 立体声**，首尾各加 **15 ms** 淡入淡出；短片段自动缩短淡化长度。
 
-## 转调工具
+## 调性识别与转调
 
-**工具 → 转调…** 使用 [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch)，支持 −24 至 +24 半音及小数微调。选中片段时处理选区，没有选区时处理整段；时长、采样率、声道及临时标记保持不变。内部选区边界自动做 15 ms 平滑过渡，选区外音频不变。
+**工具 → 识别调性（Key）…** 主动启动 QM Key Detector 分析，在波形上方显示调性区间、变化边界和简谱调号。参数浮窗不会阻挡选择或试听；默认分析窗口 8 秒、最短区间 4 秒。改值后点击「应用」才重新识别，显示进度，已确认区间保留。关闭浮窗保留本次音频的参数与结果。
 
-窗口内可试听前 5 秒、停止试听、应用或取消；试听不会提交修改，应用后可一次撤销。最终保存仍使用顶部原有三个按钮。保留现有波形、图标、电平表、右侧分页及使用建议布局。
+单击区间选择音频，双击打开修正浮窗；可试听、指定 Key、输入起止秒数或拖动边界。橙色 `?` 表示不确定，绿色 `✓` 表示人工确认。大小调分别显示，例如 **C major · 1=C**、**A minor · 1=C · 6=A**。识别采用 QM 的开源 `GetKeyMode` 核心；合成测试不能代表真实歌曲准确率，结果需要试听核对。
+
+**工具 → 执行转调…** 使用 [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch)。独立选择当前选区或整曲，并提供三种方式：
+
+- 直接输入 −24 至 +24 半音，支持小数。
+- 指定参考原 Key 与目标 Key，显示统一升降半音数；保留曲中转调关系。
+- 「各段统一到同一目标 Key」：仅对已人工确认、完整覆盖处理范围的区间，分别计算半音数。
+
+普通转调保留大小调性质；不同调式不会被当作普通升降调强行转换。可试听前 5 秒，再点击「执行转调」；一次应用可一次撤销。速度、总帧数、采样率、声道不变，选区外样本保持不变；内部边界自动做 15 ms 平滑过渡。最终保存仍用顶部三个按钮。
+
+## 插件菜单
+
+菜单栏 **插件** 列出本机 AU、VST3、VST2，支持刷新，查看插件名称、版本及位置。AU 来自系统注册列表，VST 来自系统和当前用户的标准插件目录。当前提供已安装插件清单，**尚未实现插件宿主和音频处理**；扫描不加载 VST 二进制或实例化 AU。VST shell 内部子插件、自定义目录和未注册 AU 不保证逐项显示。
 
 ## 编辑与交互
 
@@ -56,16 +68,17 @@ cd shengke
 'dist/声刻 C++.app/Contents/MacOS/ShengkeCPP' --demo
 ```
 
-CI 构建 C++ 应用、运行核心检查及签名验证，不执行设备或图形会话测试。Signalsmith Stretch / Linear 的固定版本头文件及许可随源码提供，构建不下载这两个依赖。
+CI 构建 C++ 应用、运行核心检查及签名验证，不执行设备或图形会话测试。Signalsmith 和 QM 的固定版本源码及许可随仓库提供，构建不下载这些依赖。应用内附 `Contents/Resources/CorrespondingSource.zip`，包含完整公开源集、依赖和构建脚本。
 
 ## 当前限制
 
 - 单/双声道联动编辑；粘贴要求采样率和声道相同。内部处理为 Float32。
 - MP3/AAC 保存会重新编码；VBR 按原平均码率处理，不重现原编码器全部参数。
 - **尚不保留原标签、封面、BWF 信息或文件内标记。** 源编码保存不等于元数据保真。
-- 选区、缩放、撤销和临时标记只在本次编辑有效；无崩溃恢复。
+- 选区、缩放、撤销、调性参数/区间和临时标记只在本次编辑有效；不写入音频标签，无崩溃恢复。
+- QM 可能把和弦变化误识别成转调；短片段、相对大小调、静音、非标准调律需要人工核对，尚未完成真实歌曲准确率评测。
 - 跨窗口拖放的 Finder 落盘尚未完成 GUI 验收，输出格式/淡化已通过 C++ 自动检查。
-- 真实设备录音、主观音质和无缝循环未验收；多文档、独立声道编辑、跨格式粘贴、设备选择、EQ、压缩、独立变速、AU 插件尚未完成。
+- 真实设备录音、主观音质和无缝循环未验收；多文档、独立声道编辑、跨格式粘贴、设备选择、EQ、压缩、独立变速和 AU/VST 插件宿主尚未完成。
 - C++ 预览将解码样本保存在内存，共享片段用于撤销；长文件内存尚未专项测量，不沿用 Swift 版的性能结论。
 
 ## 源码结构
@@ -77,6 +90,9 @@ CI 构建 C++ 应用、运行核心检查及签名验证，不执行设备或图
 | `Cpp/App.mm`、`Cpp/Presentation.inc` | Objective-C++ 原生界面、图标与图表、播放录音连接层 |
 | `Cpp/Checks.cpp`、`Cpp/UIChecks.inc` | 合成信号核心检查和本应用原生控件/播放器检查 |
 | `Cpp/PitchShift.*`、`Cpp/TransposePanel.inc` | Signalsmith 转调适配及原生工具窗口 |
+| `Cpp/KeyAnalysis.*`、`Cpp/KeyTools.inc` | QM 离线识别、区间确认与参数浮窗 |
+| `Cpp/Plugins.inc` | AU/VST 安装清单与菜单 |
+| `ThirdParty/qm-dsp/` | QM Key Detector 所需 DSP 核心及 KissFFT、许可与校验清单 |
 | `Resources/` | 应用配置与独立绘制的图标 |
 | `ThirdParty/signalsmith/` | 固定版本 Stretch / Linear 头文件、许可证和校验清单 |
 | `ThirdParty/lame/` | 上游源代码压缩包、许可、补丁及依赖说明 |
@@ -86,6 +102,6 @@ CI 构建 C++ 应用、运行核心检查及签名验证，不执行设备或图
 
 ## 许可
 
-项目原创代码和资源使用 [MIT License](LICENSE)。Signalsmith Stretch / Linear 分别保留 MIT 许可；LAME 保留其 GNU Library General Public License v2 或更高版本；完整许可、对应源代码与补丁随附，见 [NOTICE](NOTICE.md) 和 [依赖说明](ThirdParty/lame/README.md)。
+集成 GPL QM 核心后的完整应用按 **[GPL-2.0-or-later](LICENSE)** 发布。项目原创部分保留 [MIT 许可](LICENSE-MIT)，Signalsmith 保留 MIT，LAME 保留 GNU Library GPL v2-or-later，KissFFT 保留 BSD；各自声明不被覆盖。构建包随附完整对应源码与构建脚本，详见 [NOTICE](NOTICE.md) 和 [QM 接入说明](ThirdParty/qm-dsp/INTEGRATION.md)。
 
 本项目独立实现，不隶属于 Felt Tip，也未获其背书。参考软件的手册、截图、图标和源代码不随仓库发布。

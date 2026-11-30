@@ -2,9 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ./scripts/build-lame.sh
-mkdir -p .cpp-build
+source ./scripts/qm-sources.sh
 xcrun clang++ -std=c++17 -O2 -mmacosx-version-min=14.0 \
-  Cpp/Core.cpp Cpp/AudioFile.cpp Cpp/PitchShift.cpp Cpp/Checks.cpp \
+  Cpp/Core.cpp Cpp/AudioFile.cpp Cpp/PitchShift.cpp Cpp/KeyAnalysis.cpp "${QM_SOURCES[@]}" .cpp-build/kiss_fft.o .cpp-build/kiss_fftr.o Cpp/Checks.cpp \
+  -IThirdParty/qm-dsp -IThirdParty/qm-dsp/ext/kissfft -IThirdParty/qm-dsp/ext/kissfft/tools -Dkiss_fft_scalar=double \
   -DSIGNALSMITH_USE_ACCELERATE -IThirdParty/signalsmith -framework Accelerate \
   -IThirdParty/lame/install/include -LThirdParty/lame/install/lib -lmp3lame \
   -framework AudioToolbox -framework CoreFoundation \

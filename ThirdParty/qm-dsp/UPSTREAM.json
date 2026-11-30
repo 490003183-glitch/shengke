@@ -1,0 +1,33 @@
+{
+  "repository": "https://github.com/c4dm/qm-dsp",
+  "commit": "e34a3cc188332ed7c33cd9257ef164de5b587191",
+  "purpose": "GetKeyMode: the engine used by QM Vamp Key Detector, without the unused Vamp host wrapper",
+  "plugin_reference_commit": "c918afc070f79489758bb2dab6895972bd82066b",
+  "sha256": {
+    "COPYING": "9021bc521b1fa126500d618a971a6bda859f402e1704620b1347bcd6ca79fdce",
+    "README.md": "34b5cdcd57d7883275ebe7c95d7a569dd0f5a7fc50a96a8570ac92182983206c",
+    "base/Pitch.h": "aa1259ea40a879075b196f7743a3ace53b684f7669e7d1cbc423741b8c1a58d2",
+    "base/Window.h": "c21adbd54f36cc714290f21d94a5db0c07ed27239498fb7297e3af5eb5e77dee",
+    "maths/MathUtilities.h": "756887e6c8c167d29bdd00fe3ad88dda274108cacd94ccb68255293edf859566",
+    "maths/MathUtilities.cpp": "0f8717f25d816dc0619be9cd3c74457a1bfffdb92178c7c408f353f1889bdc47",
+    "maths/MathAliases.h": "440e7c6492b49c6b112bb7d703e40d5a5c55f38d79cc59c55663912c73dbd4c0",
+    "maths/nan-inf.h": "50a254ce80de376c43e02e9b3c1935a162b847b94f0f414f75270654f061e586",
+    "dsp/keydetection/GetKeyMode.h": "d0135e3c90bec4031c3236c876b8d4226093961096e506a822bb0703adfd4222",
+    "dsp/keydetection/GetKeyMode.cpp": "478b82051490d5d459f842f7d6bbabc6860ec8f6653604fb375102157dfd3204",
+    "dsp/chromagram/Chromagram.h": "4ce3dc1db689e3eca44935c24488d431f459d6d25763ad9c637ff116c99d2470",
+    "dsp/chromagram/Chromagram.cpp": "64df595391bf1c7a20f383c698221d9e907ae49bc6dfaaec2d39db73ccc19b5e",
+    "dsp/chromagram/ConstantQ.h": "3eb498dc9b70b634d023c773dab5b8cbd0c627ded04363ade430a88c405addbd",
+    "dsp/chromagram/ConstantQ.cpp": "6bd81b19b6d366422ecb17dc993f9b2fdbc1afd4787eb35b88919e2f14c462eb",
+    "dsp/rateconversion/Decimator.h": "f1441c828e00b3b4217ff3828557a4d0a8832b77deee65c66ed19948357f0172",
+    "dsp/rateconversion/Decimator.cpp": "081413d086ba63016671519262a9cf85352b8dfe8da3305b6f1bd50b76f92520",
+    "dsp/transforms/FFT.h": "a5a637b45c236416cf352f2e0598876888b7bdf0a87312230b52eeb8e43aaad0",
+    "dsp/transforms/FFT.cpp": "b5132f772423e51053067de37351824a09408f71809c9f3c0938aa78bd9b3d17",
+    "ext/kissfft/kiss_fft.c": "8c44ea611330811ebfd6f50a1361018673b0765ff97cfcb6d9af330d9588a7b8",
+    "ext/kissfft/_kiss_fft_guts.h": "6cb852500622172409927f3c1f7e83166aa94a842953a50c5be5af793913fd6c",
+    "ext/kissfft/kiss_fft.h": "9cb0822143fb16b421ebcfba6f2e967d2363fc20c4dd1287b81cb8b517eea607",
+    "ext/kissfft/COPYING": "ddd1400f963747b305bfa39e21206e58805a1c650451e2ee5ce81ed86bc0b1ab",
+    "base/Pitch.cpp": "7590a941a592da45613bd029e1170c961386b721cfd14ef7bf836913033b5f98",
+    "ext/kissfft/tools/kiss_fftr.c": "00e59d0ace7f8f4a994ff52c643e2acfe467c3dcad0074d9e4cedb9410ed6ce5",
+    "ext/kissfft/tools/kiss_fftr.h": "7e0b08c9e3238e06f63328973ebe0f1c2b620a77e8ef2a7e6ee9ba902e0bfa6e"
+  }
+}

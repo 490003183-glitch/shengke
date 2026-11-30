@@ -1,4 +1,5 @@
 #include "Core.hpp"
+#include "KeyAnalysis.hpp"
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -103,6 +104,7 @@ Document Document::replace(Range r, std::vector<Piece> insert) const {
         }
     auto tail = slice({r.end, frames()});
     out.pieces.insert(out.pieces.end(), tail.begin(), tail.end());
+    out.keys = replaceKeyRange(keys, r, added);
     out.markers.clear();
     for (auto m : markers) {
         if (r.empty()) {
@@ -121,6 +123,7 @@ Document Document::crop(Range r) const {
     Document d = *this;
     d.revision = sk::revision++;
     d.pieces = slice(r);
+    d.keys = cropKeyMap(keys, r);
     d.markers.clear();
     for (auto m : markers)
         if (m.frame >= r.begin && m.frame <= r.end) {
@@ -152,6 +155,7 @@ Document gain(const Document &d, Range r, double db) {
     auto processed = Document::from(d.rate, d.channels, std::move(v));
     auto next = d.replace(r, processed.pieces);
     next.markers = d.markers;
+    next.keys = d.keys;
     return next;
 }
 Document effect(const Document &d, Range r, Effect effect, double parameter) {
@@ -205,6 +209,8 @@ Document effect(const Document &d, Range r, Effect effect, double parameter) {
     auto processed = Document::from(d.rate, d.channels, std::move(v));
     auto next = d.replace(r, processed.pieces);
     next.markers = d.markers;
+    if (effect != Effect::Reverse && effect != Effect::Silence)
+        next.keys = d.keys;
     return next;
 }
 Deletion erase(const Document &d, Range r) {
@@ -252,6 +258,7 @@ Deletion erase(const Document &d, Range r) {
         out = out.replace({0, n}, middle.pieces);
         out.markers = markers;
     }
+    out.keys = replaceKeyRange(d.keys, {r.begin - overlap, r.end}, 0);
     return {out, std::min(left - overlap, out.frames()), overlap};
 }
 Document silence(double rate, int ch, Frame n) {

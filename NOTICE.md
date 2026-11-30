@@ -1,6 +1,20 @@
 # Licenses and attribution
 
-Original Shengke / Wave Studio code, documentation and the generated waveform icon are provided under the [MIT License](LICENSE). The icon is drawn by [Cpp/Icon.mm](Cpp/Icon.mm).
+The combined Shengke application, including QM DSP, is distributed under **GNU GPL version 2 or (at your option) any later version**; see [LICENSE](LICENSE). This does not replace the compatible original licenses of individual components.
+
+Original Shengke / Wave Studio code, documentation and the generated waveform icon are provided under the [MIT License](LICENSE-MIT). The icon is drawn by [Cpp/Icon.mm](Cpp/Icon.mm).
+
+## QM Key Detector / QM DSP
+
+Key recognition directly uses the `GetKeyMode` DSP core from Queen Mary University of London's [QM DSP](https://github.com/c4dm/qm-dsp), also used by [QM Vamp Plugins](https://github.com/c4dm/qm-vamp-plugins). It is GPL-2.0-or-later. The required upstream sources are included unmodified, with exact revisions and SHA-256 checksums in [UPSTREAM.json](ThirdParty/qm-dsp/UPSTREAM.json).
+
+- [Full QM GPL license](ThirdParty/qm-dsp/COPYING)
+- [Integration, units and evaluation limits](ThirdParty/qm-dsp/INTEGRATION.md)
+- [KissFFT BSD license](ThirdParty/qm-dsp/ext/kissfft/COPYING)
+
+The app bundle contains GPL and component license notices, plus `Contents/Resources/CorrespondingSource.zip`: the full public source, all required vendored dependencies, resources and build scripts. Extract it and run `bash scripts/build-cpp.sh` with macOS, Apple Command Line Tools and Python 3. No Swift source or proprietary plugin SDK is required. The source package is built from the explicit public allowlist `SOURCE_FILES.txt`; it does not contain private usage notes or reference manuals. Rebuilding signs with your own local ad-hoc identity and needs no developer signing key.
+
+MIT/Expat and the included BSD terms are compatible with the GPL combined distribution; LAME is dynamically linked under its compatible LGPL terms. See the [GNU license list](https://www.gnu.org/licenses/license-list.html) and [license compatibility guidance](https://www.gnu.org/licenses/license-compatibility.html). Preserve all upstream notices when redistributing.
 
 ## LAME
 

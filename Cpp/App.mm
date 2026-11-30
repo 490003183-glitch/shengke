@@ -1,5 +1,6 @@
 #include "AudioFile.hpp"
 #include "Core.hpp"
+#include "KeyAnalysis.hpp"
 #include "PitchShift.hpp"
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
@@ -49,6 +50,12 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
 static void symbol(NSString *, NSRect, NSColor *);
 static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAlignment);
 @class SKApp, SKWave, SKRoot, SKKnob;
+@interface SKKeyLane : NSView
+@property(weak) SKApp *owner;
+@property uint64_t dragRegion;
+@property BOOL draggingRight;
+@property Frame dragBoundary;
+@end
 @interface SKWindow : NSWindow
 @property(weak) SKApp *owner;
 @property NSRect normalFrame;
@@ -98,6 +105,7 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
 @interface SKRoot : NSView
 @property(weak) SKApp *owner;
 @property SKWave *wave, *overview;
+@property SKKeyLane *keyLane;
 @property NSTextField *fileLabel, *formatLabel, *statusLabel, *clockLabel, *playState,
     *monitorLabel, *formatStatus;
 @property NSMutableArray<NSButton *> *toolButtons, *saveButtons, *transportButtons, *editButtons;
@@ -144,11 +152,27 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
     float meter[2], holds[2];
     bool clipped[2];
     std::shared_ptr<std::atomic<bool>> pitchCancellation;
+    std::shared_ptr<std::atomic<bool>> keyCancellation;
+    std::shared_ptr<std::atomic<double>> keyProgress;
+    uint64_t keyGeneration, keySourceRevision, selectedKeyID;
 }
 @property SKWindow *window;
 @property SKRoot *root;
 @property NSPanel *workflow;
 @property NSPanel *pitchPanel;
+@property NSPanel *keyPanel;
+@property NSTextField *keyWindowField, *keyMinimumField, *keyStatus;
+@property NSButton *keyApply, *keyConfirm, *keyAudition;
+@property NSProgressIndicator *keyIndicator;
+@property BOOL restoreKeyPanelAfterPitch;
+@property NSComboBox *keyCorrection;
+@property NSTextField *keyStart, *keyEnd, *keyRegionInfo;
+@property BOOL analysingKeys;
+@property NSPopUpButton *pitchMode, *pitchScope;
+@property NSComboBox *pitchSource, *pitchTarget;
+@property NSMenu *pluginsMenu;
+@property BOOL scanningPlugins;
+@property NSArray<NSDictionary *> *installedPlugins;
 @property NSTextField *pitchField, *pitchStatus;
 @property NSButton *pitchDown, *pitchUp;
 @property NSButton *pitchApply, *pitchPreview;
@@ -207,6 +231,23 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
 - (void)transposeAction:(id)sender;
 - (void)cancelTranspose:(id)sender;
 - (void)pitchValueChanged:(id)sender;
+- (void)updatePitchSummary;
+- (std::vector<PitchOperation>)currentPitchPlan;
+@end
+
+@interface SKApp (KeyTools)
+- (void)showKeyAnalysis;
+- (void)applyKeyAnalysis:(id)sender;
+- (void)updateKeyPanel;
+- (void)chooseKeyRegion:(uint64_t)identifier;
+- (void)confirmSelectedKey:(id)sender;
+- (void)auditionSelectedKey:(id)sender;
+- (void)moveKeyBoundary:(uint64_t)identifier frame:(Frame)frame right:(BOOL)right;
+- (void)fillKeyRegionFields:(uint64_t)identifier;
+@end
+@interface SKApp (Plugins)
+- (void)refreshPlugins:(id)sender;
+- (void)pluginInfo:(NSMenuItem *)sender;
 @end
 
 #ifdef SK_UI_CHECKS
@@ -788,7 +829,13 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
 
 #include "Presentation.inc"
 
+static NSComboBox *keyPicker(NSRect);
+// The panel view is shared by the modeless Key inspector; include order is intentional.
+// clang-format off
 #include "TransposePanel.inc"
+#include "KeyTools.inc"
+#include "Plugins.inc"
+// clang-format on
 
 @implementation SKApp
 - (void)rememberView {
@@ -821,6 +868,7 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
     return !self.busy && !self.recording && !self.panelOpen;
 }
 - (void)refresh {
+    [self updateKeyPanel];
     [self.root refresh];
 }
 - (void)error:(NSString *)message {
@@ -872,7 +920,7 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
         else
             path = std::filesystem::path(str(NSHomeDirectory())) /
                    "Library/Application Support/WaveStudio/使用建议.md";
-        notesStore = std::make_unique<Notes>(path, "0.7.0-cpp");
+        notesStore = std::make_unique<Notes>(path, "0.8.0-cpp");
     } catch (const std::exception &e) {
         self.status = ns(e.what());
     }
@@ -1362,6 +1410,7 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
     }
 }
 - (void)tick {
+    [self updateKeyPanel];
     if (self.playing) {
         AVAudioTime *node = self.player.lastRenderTime;
         AVAudioTime *time = node ? [self.player playerTimeForNodeTime:node] : nil;
@@ -1383,6 +1432,7 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
                 editor.viewStart = self.playhead - editor.viewLength * .15;
                 editor.clampView();
                 self.root.overview.needsDisplay = YES;
+                self.root.keyLane.needsDisplay = YES;
             }
             std::vector<Range> ranges;
             if (self.loop && !self.previewing && elapsed - lastMeterElapsed >= playRange.size())
@@ -1577,7 +1627,7 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
         v.layer.borderColor = color(1, 1, 1, .18).CGColor;
         v.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         self.notesOverlay = v;
-        NSTextField *title = field(@"使用建议 · v0.7.0", 17);
+        NSTextField *title = field(@"使用建议 · v0.8.0", 17);
         title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         title.frame = NSMakeRect(16, 412, 578, 24);
         [v addSubview:title];
@@ -1609,7 +1659,7 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
         [self.notesText setAccessibilityLabel:@"使用建议正文"];
         scroll.documentView = self.notesText;
         [v addSubview:scroll];
-        self.notesStatus = field(@"已保存 · v0.7.0", 11);
+        self.notesStatus = field(@"已保存 · v0.8.0", 11);
         self.notesStatus.textColor = NSColor.secondaryLabelColor;
         self.notesStatus.frame = NSMakeRect(16, 16, 470, 20);
         [v addSubview:self.notesStatus];
@@ -1682,7 +1732,7 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
     if (tag == 1) {
         [NSApp orderFrontStandardAboutPanelWithOptions:@{
             NSAboutPanelOptionApplicationName : @"声刻 C++",
-            NSAboutPanelOptionApplicationVersion : @"0.7.0 开发预览"
+            NSAboutPanelOptionApplicationVersion : @"0.8.0 开发预览"
         }];
         return;
     }
@@ -1730,11 +1780,13 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
         case 20:
             [self stop];
             editor.undo();
+            [self fillKeyRegionFields:selectedKeyID];
             self.playhead = editor.state.selection.begin;
             break;
         case 21:
             [self stop];
             editor.redo();
+            [self fillKeyRegionFields:selectedKeyID];
             self.playhead = editor.state.selection.begin;
             break;
         case 22:
@@ -1864,6 +1916,9 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
         case 46:
             [self showTranspose];
             return;
+        case 47:
+            [self showKeyAnalysis];
+            return;
         case 42: {
             if (!editor.state.audio.frames())
                 break;
@@ -1960,7 +2015,10 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
                 @"选区上方旋钮调音量，点击别处提交。\n选区拖出 WAV 48k/24-bit/立体声，首尾 15 ms "
                 @"淡化。\nDelete 删除自动衔接，删开头自动淡入。\n⌘S 覆盖；⇧⌘S 可选格式副本。\nM "
                 @"添加标记；D/G 淡入淡出；R/T 缩放；Q/W "
-                @"显示选区两端，E 恢复上一视图。\n工作流菜单已预留入口。右上角 ! 记录使用建议。";
+                @"显示选区两端，E 恢复上一视图。\n工具 → "
+                @"识别调性（Key）：调整秒数后应用，点击区间确认。"
+                @"\n工具 → 执行转调：选区/整曲、目标 Key 或半音，试听后执行。"
+                @"\n插件菜单查看本机 AU/VST 清单。\n工作流菜单已预留入口。右上角 ! 记录使用建议。";
             [a runModal];
             break;
         }
@@ -2182,7 +2240,10 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
          ])
         [effects addItem:[self item:p[0] key:@"" tag:[p[1] integerValue]]];
     NSMenu *tools = menu(@"工具");
-    [tools addItem:[self item:@"转调…" key:@"" tag:46]];
+    [tools addItem:[self item:@"识别调性（Key）…" key:@"" tag:47]];
+    [tools addItem:[self item:@"执行转调…" key:@"" tag:46]];
+    self.pluginsMenu = menu(@"插件");
+    [self refreshPlugins:nil];
     NSMenu *workflows = menu(@"工作流");
     [workflows addItem:[self item:@"管理工作流…" key:@"" tag:61]];
     [workflows addItem:NSMenuItem.separatorItem];
@@ -2216,6 +2277,7 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
         return [self canEdit] && bool(source) && editor.state.audio.frames();
     case 16:
     case 46:
+    case 47:
         return [self canEdit] && editor.state.audio.frames();
     case 22:
     case 23:

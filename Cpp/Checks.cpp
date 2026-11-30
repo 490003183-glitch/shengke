@@ -1,5 +1,7 @@
 #include "AudioFile.hpp"
 #include "Core.hpp"
+#include "KeyAnalysis.hpp"
+#include "KeyFixtures.hpp"
 #include "PitchShift.hpp"
 #include <Accelerate/Accelerate.h>
 #include <fstream>
@@ -257,6 +259,7 @@ int main() {
             power += x * x;
         expect(sqrt(power / out.size()) < .005, "resampling rejects alias frequency");
     });
+#include "KeyChecks.inc"
 #include "PitchChecks.inc"
     std::filesystem::remove_all(folder);
     std::cout << assertions << " assertions, " << failures << " failures\n";
