@@ -1,4 +1,4 @@
-// Native presentation of the original Swift UI. Audio/editing remains in C++.
+// Native presentation preserving the established waveform-editor layout.
 static NSColor *secondary() {
     return color(1, 1, 1, .50);
 }

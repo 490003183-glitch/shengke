@@ -1,10 +1,10 @@
 # 声刻 · Shengke
 
-Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.6.1 — C++ development preview.**
+Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.7.0 — C++ development preview.**
 
-声刻是一款 Mac 单文件音频编辑器。本分支将编辑与文件读写迁移到 C++17，原生窗口、菜单、拖放和播放录音通过 Objective-C++ 连接 macOS；新应用不编译 Swift。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
+声刻是一款 Mac 单文件音频编辑器。编辑、文件读写与转调使用 C++17，原生窗口、菜单、拖放和播放录音通过 Objective-C++ 连接 macOS；新应用不编译 Swift。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
 
-此预览位于 `cpp-migration` 分支，应用名为「声刻 C++」。原 Swift 版 0.5.1 的源码和构建入口保留，便于对照。
+`main` 为唯一现行实现，应用名为「声刻 C++」。Swift 源码、测试和构建入口已退役；历史版本可通过 Git 历史查阅。
 
 ## 使用方式
 
@@ -16,9 +16,11 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 
 三个按钮始终保存完整文件。需要独立片段时，选中后按住选区内部拖到 Finder 文件夹，输出 WAV **48 kHz / 24-bit / 立体声**，首尾各加 **15 ms** 淡入淡出；短片段自动缩短淡化长度。
 
-## 0.6.1 界面恢复
+## 转调工具
 
-对照原 Swift 版恢复图标工具栏及分组、波形 dB 刻度/样本点/播放头、24 格声道电平表、峰值与削波灯、监听静音、右侧「选区与处理 / 标记」分页、精确时间与样本输入，以及内嵌使用建议。恢复 E 键及菜单中的上一视图操作。界面仍由 Objective-C++ / AppKit 实现，新目标不编译 Swift。
+**工具 → 转调…** 使用 [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch)，支持 −24 至 +24 半音及小数微调。选中片段时处理选区，没有选区时处理整段；时长、采样率、声道及临时标记保持不变。内部选区边界自动做 15 ms 平滑过渡，选区外音频不变。
+
+窗口内可试听前 5 秒、停止试听、应用或取消；试听不会提交修改，应用后可一次撤销。最终保存仍使用顶部原有三个按钮。保留现有波形、图标、电平表、右侧分页及使用建议布局。
 
 ## 编辑与交互
 
@@ -39,7 +41,7 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 需要 macOS、Xcode 或 Apple Command Line Tools、Python 3。使用系统 Clang 和 Apple SDK，无需 CMake、Qt 或 Swift。部署目标 macOS 14；本机验证为 Apple Silicon / macOS 27.2.1。
 
 ```sh
-git clone --branch cpp-migration https://github.com/490003183-glitch/shengke.git
+git clone https://github.com/490003183-glitch/shengke.git
 cd shengke
 ./scripts/build-cpp.sh
 ./scripts/check-cpp.sh
@@ -54,7 +56,7 @@ cd shengke
 'dist/声刻 C++.app/Contents/MacOS/ShengkeCPP' --demo
 ```
 
-CI 构建 C++ 应用、运行核心检查及签名验证，不执行设备或图形会话测试。原 Swift 版仍可用 `./scripts/build-app.sh` 构建，其历史检查见验证记录。
+CI 构建 C++ 应用、运行核心检查及签名验证，不执行设备或图形会话测试。Signalsmith Stretch / Linear 的固定版本头文件及许可随源码提供，构建不下载这两个依赖。
 
 ## 当前限制
 
@@ -63,7 +65,7 @@ CI 构建 C++ 应用、运行核心检查及签名验证，不执行设备或图
 - **尚不保留原标签、封面、BWF 信息或文件内标记。** 源编码保存不等于元数据保真。
 - 选区、缩放、撤销和临时标记只在本次编辑有效；无崩溃恢复。
 - 跨窗口拖放的 Finder 落盘尚未完成 GUI 验收，输出格式/淡化已通过 C++ 自动检查。
-- 真实设备录音、主观音质和无缝循环未验收；多文档、独立声道编辑、跨格式粘贴、设备选择、EQ、压缩、变调变速、AU 插件尚未完成。
+- 真实设备录音、主观音质和无缝循环未验收；多文档、独立声道编辑、跨格式粘贴、设备选择、EQ、压缩、独立变速、AU 插件尚未完成。
 - C++ 预览将解码样本保存在内存，共享片段用于撤销；长文件内存尚未专项测量，不沿用 Swift 版的性能结论。
 
 ## 源码结构
@@ -74,8 +76,9 @@ CI 构建 C++ 应用、运行核心检查及签名验证，不执行设备或图
 | `Cpp/AudioFile.*` | C++ AudioToolbox/LAME 编解码、保存回读和重采样 |
 | `Cpp/App.mm`、`Cpp/Presentation.inc` | Objective-C++ 原生界面、图标与图表、播放录音连接层 |
 | `Cpp/Checks.cpp`、`Cpp/UIChecks.inc` | 合成信号核心检查和本应用原生控件/播放器检查 |
-| `Sources/`、`Tests/` | 保留的 Swift 0.5.1 实现与检查 |
+| `Cpp/PitchShift.*`、`Cpp/TransposePanel.inc` | Signalsmith 转调适配及原生工具窗口 |
 | `Resources/` | 应用配置与独立绘制的图标 |
+| `ThirdParty/signalsmith/` | 固定版本 Stretch / Linear 头文件、许可证和校验清单 |
 | `ThirdParty/lame/` | 上游源代码压缩包、许可、补丁及依赖说明 |
 | `scripts/` | 构建脚本与图标生成器 |
 
@@ -83,6 +86,6 @@ CI 构建 C++ 应用、运行核心检查及签名验证，不执行设备或图
 
 ## 许可
 
-项目原创代码和资源使用 [MIT License](LICENSE)。LAME 保留其 GNU Library General Public License v2 或更高版本；完整许可、对应源代码与补丁随附，见 [NOTICE](NOTICE.md) 和 [依赖说明](ThirdParty/lame/README.md)。
+项目原创代码和资源使用 [MIT License](LICENSE)。Signalsmith Stretch / Linear 分别保留 MIT 许可；LAME 保留其 GNU Library General Public License v2 或更高版本；完整许可、对应源代码与补丁随附，见 [NOTICE](NOTICE.md) 和 [依赖说明](ThirdParty/lame/README.md)。
 
 本项目独立实现，不隶属于 Felt Tip，也未获其背书。参考软件的手册、截图、图标和源代码不随仓库发布。

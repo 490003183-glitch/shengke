@@ -245,7 +245,86 @@
         self.busy = NO;
         [self refresh];
         auto document = editor.state.audio;
+        auto waitPitch = [&] {
+            for (int i = 0; self.busy && i < 600; ++i)
+                spin(.02);
+            check(!self.busy, "pitch worker finishes");
+        };
+        NSMenuItem *pitchItem = [[NSApp.mainMenu itemWithTitle:@"工具"].submenu itemWithTag:46];
+        check(pitchItem && [self validateMenuItem:pitchItem],
+              "Tools menu enables transpose for audio");
+        [self select:{48000, 432000}];
+        uint64_t originalRevision = editor.state.audio.revision;
+        [self command:@46];
+        spin(.15);
+        check(self.pitchPanel && self.panelOpen && ![self canEdit],
+              "pitch sheet locks document edits");
+        [self.pitchPanel makeFirstResponder:nil];
+        self.pitchField.stringValue = @"abc";
+        [self.pitchApply performClick:nil];
+        check(!self.busy && editor.state.audio.revision == originalRevision && self.pitchPanel,
+              "invalid pitch keeps sheet open and document unchanged");
+        self.pitchField.stringValue = @"25";
+        [self.pitchApply performClick:nil];
+        check(!self.busy && self.pitchPanel, "out of range pitch rejected in UI");
+        self.pitchField.stringValue = @"1";
+        [self.pitchUp performClick:nil];
+        check(self.pitchField.doubleValue == 2, "pitch stepper updates semitone field");
+        [self.pitchPanel makeFirstResponder:nil];
+        self.pitchField.stringValue = @"0.5";
+        self.loop = YES;
+        [self.pitchPreview performClick:nil];
+        waitPitch();
+        spin(.2);
+        check(self.previewing && self.playing && editor.state.audio.revision == originalRevision,
+              "pitch preview plays without committing");
+        spin(5.3);
+        check(!self.playing && self.pitchPanel && self.loop,
+              "pitch preview ends after five seconds even with loop enabled");
+        self.loop = NO;
+        [self cancelTranspose:nil];
+        check(!self.pitchPanel && !self.panelOpen &&
+                  editor.state.audio.revision == originalRevision,
+              "pitch cancel preserves document and closes sheet");
+        [self command:@46];
+        [self.pitchPanel makeFirstResponder:nil];
+        self.pitchField.stringValue = @"0";
+        [self.pitchApply performClick:nil];
+        check(!self.pitchPanel && editor.state.audio.revision == originalRevision,
+              "zero semitone application does not create edit");
+        [self command:@46];
+        [self.pitchPanel makeFirstResponder:nil];
+        self.pitchField.stringValue = @"2";
+        spin(.1);
+        NSView *pitchView = self.pitchPanel.contentView;
+        [pitchView displayIfNeeded];
+        NSBitmapImageRep *pitchImage =
+            [pitchView bitmapImageRepForCachingDisplayInRect:pitchView.bounds];
+        [pitchView cacheDisplayInRect:pitchView.bounds toBitmapImageRep:pitchImage];
+        [[pitchImage representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+            writeToFile:[self.renderPath.stringByDeletingLastPathComponent
+                            stringByAppendingPathComponent:@"transpose-panel.png"]
+             atomically:YES];
+        [self.pitchApply performClick:nil];
+        waitPitch();
+        check(!self.pitchPanel && !self.panelOpen &&
+                  editor.state.audio.revision != originalRevision &&
+                  editor.state.audio.frames() == document.frames(),
+              "apply pitch commits without changing duration");
+        [self command:@20];
+        check(editor.state.audio.revision == originalRevision &&
+                  editor.state.selection.begin == 48000 && editor.state.selection.end == 432000,
+              "one UI undo restores pitch and selection");
+        [self command:@46];
+        [self.pitchPanel makeFirstResponder:nil];
+        self.pitchField.stringValue = @"12";
+        [self.pitchApply performClick:nil];
+        [self cancelTranspose:nil];
+        waitPitch();
+        check(editor.state.audio.revision == originalRevision && !self.panelOpen,
+              "cancel in-flight pitch never commits later");
         editor.load(Document());
+        check(![self validateMenuItem:pitchItem], "empty document disables transpose");
         self.fileName = @"未打开音频";
         self.playhead = 0;
         self.status = @"打开一段音频，开始剪辑";

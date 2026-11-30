@@ -1,5 +1,6 @@
 #include "AudioFile.hpp"
 #include "Core.hpp"
+#include "PitchShift.hpp"
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -142,10 +143,15 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
     std::vector<Encoding> formats;
     float meter[2], holds[2];
     bool clipped[2];
+    std::shared_ptr<std::atomic<bool>> pitchCancellation;
 }
 @property SKWindow *window;
 @property SKRoot *root;
 @property NSPanel *workflow;
+@property NSPanel *pitchPanel;
+@property NSTextField *pitchField, *pitchStatus;
+@property NSButton *pitchDown, *pitchUp;
+@property NSButton *pitchApply, *pitchPreview;
 @property NSView *notesOverlay;
 @property NSTextView *notesText;
 @property NSTextField *notesStatus;
@@ -194,6 +200,13 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
 - (void)acceptDrop:(NSURL *)url;
 - (void)perform:(NSString *)text task:(std::function<void()>)task completion:(void (^)(void))done;
 - (void)editWith:(std::function<void(Editor &)>)action;
+@end
+
+@interface SKApp (Transpose)
+- (void)showTranspose;
+- (void)transposeAction:(id)sender;
+- (void)cancelTranspose:(id)sender;
+- (void)pitchValueChanged:(id)sender;
 @end
 
 #ifdef SK_UI_CHECKS
@@ -775,6 +788,8 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
 
 #include "Presentation.inc"
 
+#include "TransposePanel.inc"
+
 @implementation SKApp
 - (void)rememberView {
     previousView = std::make_pair(editor.viewStart, editor.viewLength);
@@ -857,7 +872,7 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
         else
             path = std::filesystem::path(str(NSHomeDirectory())) /
                    "Library/Application Support/WaveStudio/使用建议.md";
-        notesStore = std::make_unique<Notes>(path, "0.6.1-cpp");
+        notesStore = std::make_unique<Notes>(path, "0.7.0-cpp");
     } catch (const std::exception &e) {
         self.status = ns(e.what());
     }
@@ -884,7 +899,8 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
         addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown
                                      handler:^NSEvent *(NSEvent *e) {
                                          SKApp *s = weak;
-                                         if (s && s->editor.pendingDB && e.window == s.window) {
+                                         if (s && [s canEdit] && s->editor.pendingDB &&
+                                             e.window == s.window) {
                                              NSPoint p =
                                                  [s.root.wave.knob convertPoint:e.locationInWindow
                                                                        fromView:nil];
@@ -1245,18 +1261,24 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
         }];
 }
 - (void)stop {
+    BOOL wasPreviewing = self.previewing;
     ++generation;
     [self.player stop];
     [self.engine stop];
     self.playing = NO;
     self.paused = NO;
     self.previewing = NO;
+    if (wasPreviewing && self.pitchPanel) {
+        self.pitchPreview.title = @"试听 5 秒";
+        self.pitchStatus.stringValue = @"试听已停止 · 尚未应用，可调整后再次试听。";
+    }
     outstanding = 0;
     self.playhead = editor.state.selection.begin;
     meter[0] = meter[1] = 0;
 }
 - (void)playFrom:(Frame)start range:(Range)range document:(Document)document preview:(BOOL)preview {
-    if (![self canEdit] || range.empty() || start >= range.end)
+    if ((![self canEdit] && !(preview && self.pitchPanel && !self.busy && !self.recording)) ||
+        range.empty() || start >= range.end)
         return;
     [self stop];
     playback = std::move(document);
@@ -1285,12 +1307,12 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
 - (void)fillPlayback {
     while (outstanding < 3) {
         if (scheduled >= playRange.end) {
-            if (self.loop)
+            if (self.loop && !self.previewing)
                 scheduled = playRange.begin;
             else
                 break;
         }
-        BOOL shortLoop = self.loop && playRange.size() < 2048;
+        BOOL shortLoop = self.loop && !self.previewing && playRange.size() < 2048;
         Frame count = shortLoop ? 2048 : std::min<Frame>(2048, playRange.end - scheduled);
         AVAudioFormat *format =
             [[AVAudioFormat alloc] initStandardFormatWithSampleRate:playback.rate
@@ -1345,15 +1367,16 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
         AVAudioTime *time = node ? [self.player playerTimeForNodeTime:node] : nil;
         if (time && time.sampleTime >= 0) {
             Frame elapsed = time.sampleTime;
-            if (!self.loop && elapsed >= playRange.end - origin) {
+            if ((!self.loop || self.previewing) && elapsed >= playRange.end - origin) {
                 [self stop];
                 self.status = @"播放结束";
                 [self refresh];
                 return;
             }
-            self.playhead = self.loop ? playRange.begin +
-                                            (origin - playRange.begin + elapsed) % playRange.size()
-                                      : std::min(playRange.end, origin + elapsed);
+            self.playhead =
+                (self.loop && !self.previewing)
+                    ? playRange.begin + (origin - playRange.begin + elapsed) % playRange.size()
+                    : std::min(playRange.end, origin + elapsed);
             if (self.follow && !self.previewing &&
                 (self.playhead < editor.viewStart ||
                  self.playhead > editor.viewStart + editor.viewLength * .92)) {
@@ -1362,9 +1385,9 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
                 self.root.overview.needsDisplay = YES;
             }
             std::vector<Range> ranges;
-            if (self.loop && elapsed - lastMeterElapsed >= playRange.size())
+            if (self.loop && !self.previewing && elapsed - lastMeterElapsed >= playRange.size())
                 ranges.push_back(playRange);
-            else if (self.loop) {
+            else if (self.loop && !self.previewing) {
                 Frame before = playRange.begin +
                                (origin - playRange.begin + lastMeterElapsed) % playRange.size();
                 if (self.playhead < before) {
@@ -1554,7 +1577,7 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
         v.layer.borderColor = color(1, 1, 1, .18).CGColor;
         v.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         self.notesOverlay = v;
-        NSTextField *title = field(@"使用建议 · v0.6.1", 17);
+        NSTextField *title = field(@"使用建议 · v0.7.0", 17);
         title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         title.frame = NSMakeRect(16, 412, 578, 24);
         [v addSubview:title];
@@ -1586,7 +1609,7 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
         [self.notesText setAccessibilityLabel:@"使用建议正文"];
         scroll.documentView = self.notesText;
         [v addSubview:scroll];
-        self.notesStatus = field(@"已保存 · v0.6.1", 11);
+        self.notesStatus = field(@"已保存 · v0.7.0", 11);
         self.notesStatus.textColor = NSColor.secondaryLabelColor;
         self.notesStatus.frame = NSMakeRect(16, 16, 470, 20);
         [v addSubview:self.notesStatus];
@@ -1659,7 +1682,7 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
     if (tag == 1) {
         [NSApp orderFrontStandardAboutPanelWithOptions:@{
             NSAboutPanelOptionApplicationName : @"声刻 C++",
-            NSAboutPanelOptionApplicationVersion : @"0.6.1 开发预览"
+            NSAboutPanelOptionApplicationVersion : @"0.7.0 开发预览"
         }];
         return;
     }
@@ -1837,6 +1860,9 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
             [self editWith:[tag](Editor &e) {
                 e.apply(tag == 43 ? Effect::Silence : tag == 44 ? Effect::Reverse : Effect::Invert);
             }];
+            return;
+        case 46:
+            [self showTranspose];
             return;
         case 42: {
             if (!editor.state.audio.frames())
@@ -2155,6 +2181,8 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
              @[ @"倒放", @44 ], @[ @"反相", @45 ]
          ])
         [effects addItem:[self item:p[0] key:@"" tag:[p[1] integerValue]]];
+    NSMenu *tools = menu(@"工具");
+    [tools addItem:[self item:@"转调…" key:@"" tag:46]];
     NSMenu *workflows = menu(@"工作流");
     [workflows addItem:[self item:@"管理工作流…" key:@"" tag:61]];
     [workflows addItem:NSMenuItem.separatorItem];
@@ -2187,6 +2215,7 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
     case 15:
         return [self canEdit] && bool(source) && editor.state.audio.frames();
     case 16:
+    case 46:
         return [self canEdit] && editor.state.audio.frames();
     case 22:
     case 23:

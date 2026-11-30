@@ -2,9 +2,8 @@ name: C++ macOS build and core checks
 
 on:
   push:
-    branches: [cpp-migration]
+    branches: [main, cpp-migration]
   pull_request:
-    paths: ['Cpp/**', 'scripts/*cpp*', 'ThirdParty/**', '.github/workflows/cpp.yml']
   workflow_dispatch:
 
 permissions:

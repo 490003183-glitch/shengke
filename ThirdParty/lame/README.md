@@ -1,6 +1,6 @@
 # LAME dependency
 
-LAME 3.100, used only for MP3 encoding through a dynamically linked library. Audio editing, decoding, UI and file workflow remain Swift / Apple frameworks.
+LAME 3.100, used only for MP3 encoding through a dynamically linked library. Audio editing, decoding, UI and file workflow use C++17 and Objective-C++ / Apple frameworks.
 
 - Official project: https://lame.sourceforge.io/
 - Source: https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz

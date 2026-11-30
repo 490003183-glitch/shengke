@@ -10,7 +10,7 @@ Shengke is a native macOS editor for one audio file at a time. Keep the workflow
 4. Run `./scripts/check-cpp-ui.sh` in a local graphical session with an available output device. It drives only this application's own objects and event queue, with monitoring muted and isolated usage notes.
 5. Format C++ sources with ClangFormat using `Cpp/.clang-format`.
 
-The `cpp-migration` branch keeps the prior Swift implementation for comparison. Do not treat historical Swift test results as evidence for the C++ version.
+`main` contains the sole maintained C++ / Objective-C++ implementation. The retired Swift implementation is available only in Git history. Pitch shifting uses the pinned Signalsmith headers; preserve their upstream licenses and verify dependency hashes before updates.
 
 Use generated test signals or files you are permitted to share. Do not submit personal recordings, application usage notes, credentials, absolute home-directory paths, build caches or reference manuals.
 
