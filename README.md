@@ -1,6 +1,6 @@
 # 声刻 · Shengke
 
-Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.6.0 — C++ development preview.**
+Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.6.1 — C++ development preview.**
 
 声刻是一款 Mac 单文件音频编辑器。本分支将编辑与文件读写迁移到 C++17，原生窗口、菜单、拖放和播放录音通过 Objective-C++ 连接 macOS；新应用不编译 Swift。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
 
@@ -15,6 +15,10 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 3. **删除源文件并保存为 WAV**：原目录写入完整 WAV 24-bit，回读验证通过后将源文件移入废纸篓。
 
 三个按钮始终保存完整文件。需要独立片段时，选中后按住选区内部拖到 Finder 文件夹，输出 WAV **48 kHz / 24-bit / 立体声**，首尾各加 **15 ms** 淡入淡出；短片段自动缩短淡化长度。
+
+## 0.6.1 界面恢复
+
+对照原 Swift 版恢复图标工具栏及分组、波形 dB 刻度/样本点/播放头、24 格声道电平表、峰值与削波灯、监听静音、右侧「选区与处理 / 标记」分页、精确时间与样本输入，以及内嵌使用建议。恢复 E 键及菜单中的上一视图操作。界面仍由 Objective-C++ / AppKit 实现，新目标不编译 Swift。
 
 ## 编辑与交互
 
@@ -68,7 +72,7 @@ CI 构建 C++ 应用、运行核心检查及签名验证，不执行设备或图
 | --- | --- |
 | `Cpp/Core.*` | C++ 片段编辑、撤销、峰值、淡化、缩放、建议存储 |
 | `Cpp/AudioFile.*` | C++ AudioToolbox/LAME 编解码、保存回读和重采样 |
-| `Cpp/App.mm` | Objective-C++ 原生界面与播放录音连接层 |
+| `Cpp/App.mm`、`Cpp/Presentation.inc` | Objective-C++ 原生界面、图标与图表、播放录音连接层 |
 | `Cpp/Checks.cpp`、`Cpp/UIChecks.inc` | 合成信号核心检查和本应用原生控件/播放器检查 |
 | `Sources/`、`Tests/` | 保留的 Swift 0.5.1 实现与检查 |
 | `Resources/` | 应用配置与独立绘制的图标 |

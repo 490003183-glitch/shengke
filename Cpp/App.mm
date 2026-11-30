@@ -23,7 +23,7 @@ static NSColor *bg() {
     return color(.075, .09, .11);
 }
 static NSColor *panelColor() {
-    return color(.105, .123, .145);
+    return [NSColor colorWithSRGBRed:33. / 255 green:37. / 255 blue:44. / 255 alpha:1];
 }
 static void fill(NSRect rect) {
     NSRectFillUsingOperation(rect, NSCompositingOperationSourceOver);
@@ -45,6 +45,8 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
     [p lineToPoint:b];
     [p stroke];
 }
+static void symbol(NSString *, NSRect, NSColor *);
+static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAlignment);
 @class SKApp, SKWave, SKRoot, SKKnob;
 @interface SKWindow : NSWindow
 @property(weak) SKApp *owner;
@@ -71,26 +73,50 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
 - (double)xAt:(double)frame;
 - (void)updateKnob;
 @end
+@interface SKActionButton : NSButton
+@property NSString *symbol;
+@property NSInteger appearanceKind; // 0 rounded, 1 plain text/icon, 2 toolbar, 3 mint play
+@property NSColor *tint;
+@property CGFloat symbolSize;
+@property BOOL alignLeft;
+@end
+@interface SKInspector : NSView
+@property(weak) SKApp *owner;
+@end
+@interface SKMeter : NSView
+@property(weak) SKApp *owner;
+@property NSMutableArray<SKActionButton *> *peakButtons;
+- (void)refresh;
+@end
+@interface SKBusyOverlay : NSView
+@property(weak) SKApp *owner;
+@property NSProgressIndicator *spinner;
+@end
+@interface SKSliderCell : NSSliderCell
+@end
 @interface SKRoot : NSView
 @property(weak) SKApp *owner;
-@property SKWave *wave;
-@property SKWave *overview;
-@property NSTextField *fileLabel, *formatLabel, *statusLabel, *clockLabel, *playState, *meterLabel;
-@property NSMutableArray<NSButton *> *toolButtons;
-@property NSMutableArray<NSButton *> *saveButtons;
-@property NSMutableArray<NSButton *> *transportButtons;
-@property NSMutableArray<NSButton *> *editButtons;
+@property SKWave *wave, *overview;
+@property NSTextField *fileLabel, *formatLabel, *statusLabel, *clockLabel, *playState,
+    *monitorLabel, *formatStatus;
+@property NSMutableArray<NSButton *> *toolButtons, *saveButtons, *transportButtons, *editButtons;
 @property NSMutableArray<NSTextField *> *timeFields;
-@property NSPopUpButton *units;
+@property NSSegmentedControl *units, *tabs;
 @property NSPopUpButton *amplitude;
-@property NSPopUpButton *markers;
-@property NSButton *follow;
+@property NSButton *follow, *notes, *mute;
 @property NSSlider *monitor;
-@property NSButton *notes;
-@property NSMutableArray<NSView *> *inspectorLabels;
+@property NSScrollView *inspectorScroll;
+@property SKInspector *inspector;
+@property SKMeter *meters;
+@property SKBusyOverlay *busyOverlay;
+@property NSMutableArray<NSView *> *selectionControls, *markerControls;
+@property NSInteger selectedMarkerIndex;
+@property uint64_t markerRevision;
+@property NSString *markerSignature;
 - (instancetype)initWithOwner:(SKApp *)owner;
 - (void)refresh;
 - (void)refreshTransport;
+- (void)refreshMarkers;
 @end
 @interface SKPromise : NSObject <NSFilePromiseProviderDelegate> {
   @public
@@ -109,7 +135,8 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
     std::unique_ptr<Notes> notesStore;
     Document playback;
     Range playRange;
-    Frame scheduled, origin;
+    Frame scheduled, origin, lastMeterElapsed;
+    std::optional<std::pair<double, double>> previousView;
     uint64_t generation;
     int outstanding;
     std::vector<Encoding> formats;
@@ -119,7 +146,7 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
 @property SKWindow *window;
 @property SKRoot *root;
 @property NSPanel *workflow;
-@property NSPanel *notesPanel;
+@property NSView *notesOverlay;
 @property NSTextView *notesText;
 @property NSTextField *notesStatus;
 @property AVAudioEngine *engine;
@@ -143,8 +170,12 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
 @property id clickMonitor;
 @property NSString *renderPath;
 @property Frame keyboardAnchor, keyboardHead;
-@property BOOL keyboardSelection;
+@property BOOL keyboardSelection, applyingSelection;
 - (void)command:(id)sender;
+- (void)rememberView;
+- (void)tabChanged:(id)sender;
+- (void)markerJump:(id)sender;
+- (void)markerMenu:(id)sender;
 - (void)refresh;
 - (BOOL)canEdit;
 - (void)error:(NSString *)message;
@@ -239,23 +270,50 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
 }
 - (void)drawRect:(NSRect)dirty {
     auto &a = self.owner->editor;
-    [color(.13, .20, .22) setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 1, 1) xRadius:9
-                                     yRadius:9] fill];
-    [mint() setStroke];
-    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(10, 9, 20, 20)] stroke];
-    double angle = (a.pendingDB / 24) * 2.2 - 1.57;
-    line(NSMakePoint(20, 19), NSMakePoint(20 + 7 * cos(angle), 19 + 7 * sin(angle)), mint(), 2);
-    label([NSString stringWithFormat:@"%+.1f dB", a.pendingDB], NSMakePoint(39, 12), 12, mint(),
-          YES);
+    [color(.12, .12, .12, .97) setFill];
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 1, 1)
+                                                          xRadius:16
+                                                          yRadius:16];
+    [shape fill];
+    [[mint() colorWithAlphaComponent:.7] setStroke];
+    [shape stroke];
+    [color(1, 1, 1, .2) setStroke];
+    NSBezierPath *circle = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(10, 8, 24, 24)];
+    circle.lineWidth = 2;
+    [circle stroke];
+    double angle =
+        (-90 + std::clamp(a.pendingDB / 24 * 135, -135., 135.)) * 3.141592653589793 / 180;
+    line(NSMakePoint(22, 20), NSMakePoint(22 + 9 * cos(angle), 20 + 9 * sin(angle)), mint(), 2);
+    label([NSString stringWithFormat:@"%+.1f dB", a.pendingDB], NSMakePoint(42, 12), 12,
+          NSColor.whiteColor, YES);
+}
+- (void)otherMouseDown:(NSEvent *)e {
+    [self mouseDown:e];
+}
+- (void)otherMouseDragged:(NSEvent *)e {
+    [self mouseDragged:e];
+}
+- (BOOL)accessibilityPerformIncrement {
+    self.owner->editor.adjustGain(.5);
+    [self.owner refresh];
+    return YES;
+}
+- (BOOL)accessibilityPerformDecrement {
+    self.owner->editor.adjustGain(-.5);
+    [self.owner refresh];
+    return YES;
 }
 - (void)scrollWheel:(NSEvent *)e {
-    if (![self.owner canEdit])
+    if (![self.owner canEdit] || e.momentumPhase != NSEventPhaseNone)
         return;
     double step = e.hasPreciseScrollingDeltas ? .05 : .5;
     if (e.modifierFlags & NSEventModifierFlagShift)
         step *= .2;
-    self.owner->editor.adjustGain(e.scrollingDeltaY * step);
+    self.owner->editor.adjustGain((e.hasPreciseScrollingDeltas ? e.scrollingDeltaY
+                                   : e.scrollingDeltaY > 0     ? 1
+                                   : e.scrollingDeltaY < 0     ? -1
+                                                               : 0) *
+                                  step);
     [self.owner refresh];
 }
 - (void)mouseDown:(NSEvent *)e {
@@ -285,8 +343,11 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
 - (BOOL)acceptsFirstResponder {
     return YES;
 }
+- (double)left {
+    return self.overview ? 8 : 48;
+}
 - (double)plotWidth {
-    return std::max(1., self.bounds.size.width - 64);
+    return std::max(1., self.bounds.size.width - [self left] - 12);
 }
 - (double)start {
     return self.overview ? 0 : self.owner->editor.viewStart;
@@ -296,17 +357,21 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
                          : self.owner->editor.viewLength;
 }
 - (Frame)frameAt:(double)x {
-    return std::clamp<Frame>(llround([self start] + (x - 48) / [self plotWidth] * [self length]), 0,
-                             self.owner->editor.state.audio.frames());
+    return std::clamp<Frame>(
+        llround([self start] + (x - [self left]) / [self plotWidth] * [self length]), 0,
+        self.owner->editor.state.audio.frames());
 }
 - (double)xAt:(double)f {
-    return 48 + (f - [self start]) / [self length] * [self plotWidth];
+    return [self left] + (f - [self start]) / [self length] * [self plotWidth];
 }
 - (void)updateKnob {
     auto &a = self.owner->editor;
     double left = std::max(48., [self xAt:a.state.selection.begin]),
-           right = std::min(self.bounds.size.width - 16, [self xAt:a.state.selection.end]);
+           right = std::min(self.bounds.size.width - 12, [self xAt:a.state.selection.end]);
     self.knob.owner = self.owner;
+    [self.knob setAccessibilityRole:NSAccessibilitySliderRole];
+    [self.knob setAccessibilityLabel:@"选区音量"];
+    [self.knob setAccessibilityValue:[NSString stringWithFormat:@"%+.1f dB", a.pendingDB]];
     self.knob.hidden = self.overview || a.state.selection.empty() || right <= left;
     self.knob.frame = NSMakeRect(
         std::clamp((left + right) / 2 - 60, 48., std::max(48., self.bounds.size.width - 136)), 36,
@@ -314,82 +379,115 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
     self.knob.needsDisplay = YES;
 }
 - (void)drawRect:(NSRect)dirty {
-    [bg() setFill];
+    [color(.065, .081, .10) setFill];
     fill(self.bounds);
     auto &a = self.owner->editor;
     auto &d = a.state.audio;
-    double w = [self plotWidth], top = self.overview ? 3 : 34, bottom = self.bounds.size.height - 8;
+    double left = [self left], w = [self plotWidth], right = self.bounds.size.width - 12;
+    double top = self.overview ? 7 : 34, bottom = self.bounds.size.height - (self.overview ? 7 : 8);
     if (!d.frames()) {
         if (!self.overview) {
-            label(@"直接从音频文件开始",
-                  NSMakePoint(std::max(30., self.bounds.size.width / 2 - 125),
-                              self.bounds.size.height / 2 - 25),
-                  23, NSColor.labelColor);
-            label(@"从 Finder 打开音频，或把文件拖到这里",
-                  NSMakePoint(std::max(30., self.bounds.size.width / 2 - 133),
-                              self.bounds.size.height / 2 + 14),
-                  13, NSColor.secondaryLabelColor);
+            double mid = self.bounds.size.width / 2, y = self.bounds.size.height / 2;
+            symbol(@"waveform.path", NSMakeRect(mid - 32, y - 133, 64, 64),
+                   [mint() colorWithAlphaComponent:.8]);
+            textIn(@"直接从音频文件开始", NSMakeRect(20, y - 40, self.bounds.size.width - 40, 33),
+                   23, NSColor.labelColor, NO, NO, NSTextAlignmentCenter);
+            textIn(@"在 Finder 右键音频 → 打开方式 → 声刻，或把文件拖到这里",
+                   NSMakeRect(20, y + 13, self.bounds.size.width - 40, 24), 13,
+                   NSColor.secondaryLabelColor, NO, NO, NSTextAlignmentCenter);
+            NSArray *icons = @[ @"checkmark.circle", @"doc.on.doc", @"waveform" ],
+                    *titles = @[ @"原编码覆盖", @"副本可选格式", @"转为 WAV" ];
+            for (int i = 0; i < 3; ++i) {
+                double x = mid - 174 + i * 126;
+                symbol(icons[i], NSMakeRect(x, y + 63, 14, 14), NSColor.secondaryLabelColor);
+                label(titles[i], NSMakePoint(x + 20, y + 63), 12, NSColor.secondaryLabelColor);
+            }
         }
         return;
     }
     if (!self.overview) {
-        double desired = [self length] / d.rate * 90 / w,
-               power = pow(10, floor(log10(std::max(.000001, desired)))), step = power;
-        for (double f : {1., 2., 5., 10.})
-            if (f * power >= desired) {
-                step = f * power;
+        BOOL samples = [self length] < d.rate * .01;
+        double unit = samples ? 1 : d.rate;
+        std::vector<double> options =
+            samples ? std::vector<double>{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000}
+                    : std::vector<double>{.0001, .0002, .0005, .001, .002, .005, .01,  .02,
+                                          .05,   .1,    .2,    .5,   1,    2,    5,    10,
+                                          15,    30,    60,    120,  300,  600,  1800, 3600};
+        double desired = [self length] / unit / (w / 110), step = options.back();
+        for (double option : options)
+            if (option >= desired) {
+                step = option;
                 break;
             }
-        for (double t = ceil([self start] / d.rate / step) * step;
-             t <= ([self start] + [self length]) / d.rate; t += step) {
-            double x = [self xAt:t * d.rate];
-            line(NSMakePoint(x, 26), NSMakePoint(x, bottom), color(1, 1, 1, .045));
-            label(ns(timeText(t)), NSMakePoint(x + 4, 9), 10, NSColor.secondaryLabelColor, YES);
+        for (double tick = floor([self start] / unit / step) * step;
+             tick <= ([self start] + [self length]) / unit; tick += step) {
+            double x = [self xAt:llround(tick * unit)];
+            if (x < left)
+                continue;
+            line(NSMakePoint(x, 24), NSMakePoint(x, self.bounds.size.height), color(1, 1, 1, .065));
+            NSString *text = samples ? [NSString stringWithFormat:@"%lld smp", llround(tick)]
+                                     : ns(timeText(tick));
+            if (x + 5 +
+                    [text sizeWithAttributes:@{
+                        NSFontAttributeName :
+                            [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular]
+                    }]
+                        .width <=
+                right)
+                label(text, NSMakePoint(x + 5, 8), 10, color(1, 1, 1, .5), YES);
         }
-    }
-    double x1 = std::max(48., [self xAt:a.state.selection.begin]),
-           x2 = std::min(self.bounds.size.width - 16, [self xAt:a.state.selection.end]);
-    if (!self.overview && x2 > x1) {
-        [color(.4, .87, .74, .12) setFill];
-        fill(NSMakeRect(x1, top, x2 - x1, bottom - top));
-        line(NSMakePoint(x1, top), NSMakePoint(x1, bottom), mint());
-        line(NSMakePoint(x2, top), NSMakePoint(x2, bottom), mint());
+        double x1 = std::max(left, [self xAt:a.state.selection.begin]),
+               x2 = std::min(right, [self xAt:a.state.selection.end]);
+        if (x2 > x1 && !a.state.selection.empty()) {
+            [color(.40, .87, .74, .13) setFill];
+            fill(NSMakeRect(x1, top, x2 - x1, self.bounds.size.height - top));
+            [color(.40, .87, .74, .65) setStroke];
+            [[NSBezierPath
+                bezierPathWithRect:NSMakeRect(x1, top, x2 - x1, self.bounds.size.height - top - 1)]
+                stroke];
+        }
     }
     int lanes = self.overview ? 1 : d.channels;
     double height = (bottom - top) / lanes;
     for (int c = 0; c < lanes; ++c) {
         double y = top + c * height, center = y + height / 2,
                amp = height * .39 * (self.overview ? 1 : a.scale);
-        line(NSMakePoint(48, center), NSMakePoint(self.bounds.size.width - 16, center),
-             color(1, 1, 1, .12));
+        line(NSMakePoint(left, center), NSMakePoint(right, center), color(1, 1, 1, .12));
         if (!self.overview) {
             label(d.channels == 1 ? @"MONO"
-                  : c == 0        ? @"L"
-                                  : @"R",
-                  NSMakePoint(10, y + 12), 11, NSColor.secondaryLabelColor);
-            for (double v : {-.5, .5})
-                line(NSMakePoint(48, center - v * height * .39),
-                     NSMakePoint(self.bounds.size.width - 16, center - v * height * .39),
-                     color(1, 1, 1, .04));
+                  : c             ? @"R"
+                                  : @"L",
+                  NSMakePoint(12, y + 12), 11, color(1, 1, 1, .6), YES);
+            for (double v : {.5, -.5}) {
+                double gy = center - v * height * .39;
+                label([NSString stringWithFormat:@"%.0f", 20 * log10(.5 / a.scale)],
+                      NSMakePoint(12, gy - 5), 9, color(1, 1, 1, .25), YES);
+                line(NSMakePoint(left, gy), NSMakePoint(right, gy), color(1, 1, 1, .035));
+            }
         }
-        NSColor *waveColor = c ? color(.43, .66, .94) : mint();
-        [waveColor setStroke];
+        NSColor *waveColor = c ? color(.43, .66, .94) : color(.36, .84, .72);
+        [[waveColor colorWithAlphaComponent:self.overview ? .65 : .94] setStroke];
         NSBezierPath *path = [NSBezierPath bezierPath];
-        path.lineWidth = 1.1;
+        path.lineWidth = self.overview ? 1 : 1.1;
         [NSGraphicsContext saveGraphicsState];
-        [[NSBezierPath bezierPathWithRect:NSMakeRect(48, y + 3, w, height - 6)] addClip];
+        [[NSBezierPath bezierPathWithRect:NSMakeRect(left, y + 3, w, height - 6)] addClip];
         if (!self.overview && [self length] / w < 1) {
             Frame first = std::max<Frame>(0, Frame([self start]) - 1),
                   last = std::min(d.frames(), Frame(ceil([self start] + [self length])) + 2);
-            auto samples = d.samples({first, last});
+            auto data = d.samples({first, last});
             for (Frame f = first; f < last; ++f) {
-                float v = samples[size_t(f - first) * d.channels + c] *
-                          gainMultiplier(f, a.state.selection, a.pendingDB, d.rate);
-                NSPoint p = NSMakePoint([self xAt:f], center - v * amp);
+                float value = data[size_t(f - first) * d.channels + c] *
+                              gainMultiplier(f, a.state.selection, a.pendingDB, d.rate);
+                NSPoint p = NSMakePoint([self xAt:f], center - value * amp);
                 if (f == first)
                     [path moveToPoint:p];
                 else
                     [path lineToPoint:p];
+                if ([self length] < 150) {
+                    [waveColor setFill];
+                    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(p.x - 2, p.y - 2, 4, 4)]
+                        fill];
+                }
             }
         } else
             for (int pixel = 0; pixel < int(w); ++pixel) {
@@ -403,40 +501,66 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
                 auto peak = d.peak({first, last}, c);
                 if (self.overview && d.channels == 2)
                     peak.add(d.peak({first, last}, 1));
-                float g =
+                float gain =
                     gainMultiplier((first + last) / 2, a.state.selection, a.pendingDB, d.rate);
-                double hi = std::clamp(center - peak.high * g * amp, y + 4, y + height - 4),
-                       lo = std::clamp(center - peak.low * g * amp, y + 4, y + height - 4);
-                [path moveToPoint:NSMakePoint(48 + pixel + .5, hi)];
-                [path lineToPoint:NSMakePoint(48 + pixel + .5, std::max(hi + .6, lo))];
+                double hi = std::clamp(center - peak.high * gain * amp, y + 4, y + height - 4),
+                       lo = std::clamp(center - peak.low * gain * amp, y + 4, y + height - 4);
+                [path moveToPoint:NSMakePoint(left + pixel + .5, hi)];
+                [path lineToPoint:NSMakePoint(left + pixel + .5, std::max(hi + .6, lo))];
             }
         [path stroke];
         [NSGraphicsContext restoreGraphicsState];
     }
     for (auto &m : d.markers) {
         double x = [self xAt:m.frame];
-        if (x >= 48 && x <= self.bounds.size.width - 16) {
-            line(NSMakePoint(x, top), NSMakePoint(x, bottom), color(1, .6, .2, .6));
-            if (!self.overview)
-                label(ns(m.name), NSMakePoint(x + 4, top + 2), 10, NSColor.systemOrangeColor);
-        }
+        if (x < left || x > right)
+            continue;
+        line(NSMakePoint(x, top), NSMakePoint(x, bottom), color(1, .6, .2, .55));
+        if (!self.overview)
+            label(ns(m.name), NSMakePoint(x + 5, top + 5), 10, NSColor.systemOrangeColor, YES);
     }
     if (self.overview) {
         double x = [self xAt:a.viewStart],
                width = a.viewLength / std::max<Frame>(1, d.frames()) * w;
-        [color(.4, .87, .74, .1) setFill];
+        [color(.4, .87, .74, .09) setFill];
         fill(NSMakeRect(x, 2, std::max(3., width), self.bounds.size.height - 4));
-        [mint() setStroke];
+        [color(.4, .87, .74, .8) setStroke];
         [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x, 2, std::max(3., width),
                                                             self.bounds.size.height - 4)
                                          xRadius:3
                                          yRadius:3] stroke];
     } else {
+        if (!a.state.selection.empty())
+            for (Frame f : {a.state.selection.begin, a.state.selection.end}) {
+                double x = [self xAt:f];
+                if (x >= left && x <= right) {
+                    [mint() setFill];
+                    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x - 3, top, 6, 18)
+                                                     xRadius:2
+                                                     yRadius:2] fill];
+                }
+            }
         double x = [self xAt:self.owner.playhead];
-        if (x >= 48 && x <= self.bounds.size.width - 16)
-            line(NSMakePoint(x, top), NSMakePoint(x, bottom), NSColor.whiteColor);
+        if (x >= left && x <= right) {
+            line(NSMakePoint(x, top - 6), NSMakePoint(x, self.bounds.size.height),
+                 color(1, 1, 1, .9));
+            [NSColor.whiteColor setFill];
+            NSBezierPath *arrow = [NSBezierPath bezierPath];
+            [arrow moveToPoint:NSMakePoint(x - 4, top - 7)];
+            [arrow lineToPoint:NSMakePoint(x + 4, top - 7)];
+            [arrow lineToPoint:NSMakePoint(x, top)];
+            [arrow closePath];
+            [arrow fill];
+        }
     }
     [self updateKnob];
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (!self.overview) {
+        [self addCursorRect:self.bounds cursor:NSCursor.crosshairCursor];
+        [self addCursorRect:self.knob.frame cursor:NSCursor.resizeUpDownCursor];
+    }
 }
 - (void)mouseDown:(NSEvent *)event {
     if (![self.owner canEdit] || !self.owner->editor.state.audio.frames())
@@ -563,9 +687,10 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
     if ((e.modifierFlags & NSEventModifierFlagShift) || abs(dx) > abs(dy))
         a.pan((abs(dx) > abs(dy) ? dx : dy) / [self plotWidth] * a.viewLength);
     else {
-        double fraction = std::clamp((p.x - 48) / [self plotWidth], 0., 1.);
+        double fraction = std::clamp((p.x - [self left]) / [self plotWidth], 0., 1.);
         double anchor = self.overview ? fraction * a.state.audio.frames()
                                       : a.viewStart + fraction * a.viewLength;
+        [self.owner rememberView];
         a.zoom(pow(2, std::clamp(dy * (e.hasPreciseScrollingDeltas ? .008 : .25), -2., 2.)),
                anchor);
     }
@@ -574,6 +699,7 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
 - (void)magnifyWithEvent:(NSEvent *)e {
     if (![self.owner canEdit])
         return;
+    [self.owner rememberView];
     self.owner->editor.zoom(std::max(.2, 1 + e.magnification),
                             [self frameAt:[self convertPoint:e.locationInWindow fromView:nil].x]);
     [self.owner refresh];
@@ -647,328 +773,35 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
 }
 @end
 
-static NSTextField *field(NSString *text, CGFloat size) {
-    NSTextField *f = [NSTextField labelWithString:text];
-    f.font = [NSFont systemFontOfSize:size];
-    f.lineBreakMode = NSLineBreakByTruncatingTail;
-    return f;
-}
-static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
-    NSButton *b = [NSButton buttonWithTitle:title target:owner action:@selector(command:)];
-    b.tag = tag;
-    b.bezelStyle = NSBezelStyleRounded;
-    b.font = [NSFont systemFontOfSize:12];
-    return b;
-}
-@implementation SKRoot
-- (BOOL)isFlipped {
-    return YES;
-}
-- (instancetype)initWithOwner:(SKApp *)owner {
-    if (self = [super initWithFrame:NSMakeRect(0, 0, 1280, 800)]) {
-        self.owner = owner;
-        self.wantsLayer = YES;
-        self.layer.backgroundColor = bg().CGColor;
-        self.fileLabel = field(@"未打开音频", 13);
-        self.formatLabel = field(@"从文件打开，处理后直接保存", 11);
-        self.formatLabel.textColor = NSColor.secondaryLabelColor;
-        self.statusLabel = field(@"", 11);
-        self.clockLabel = field(@"", 21);
-        self.clockLabel.font = [NSFont monospacedSystemFontOfSize:21 weight:NSFontWeightLight];
-        self.playState = field(@"", 11);
-        self.playState.textColor = NSColor.secondaryLabelColor;
-        self.meterLabel = field(@"L  −∞     R  −∞", 12);
-        self.meterLabel.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
-        for (NSView *v in @[
-                 self.fileLabel, self.formatLabel, self.statusLabel, self.clockLabel,
-                 self.playState, self.meterLabel
-             ])
-            [self addSubview:v];
-        self.saveButtons = [NSMutableArray array];
-        for (NSArray *pair in @[
-                 @[ @"写入并覆盖原文件", @15 ], @[ @"保存为副本", @16 ],
-                 @[ @"删除源文件并保存为 WAV", @14 ]
-             ]) {
-            NSButton *b = button(owner, pair[0], [pair[1] integerValue]);
-            [self.saveButtons addObject:b];
-            [self addSubview:b];
-        }
-        self.notes = button(owner, @"!", 70);
-        self.notes.font = [NSFont systemFontOfSize:19 weight:NSFontWeightSemibold];
-        self.notes.toolTip = @"使用建议 · 关闭即保存";
-        [self.notes setAccessibilityLabel:@"使用建议"];
-        [self addSubview:self.notes];
-        self.toolButtons = [NSMutableArray array];
-        for (NSArray *pair in @[
-                 @[ @"↶ 撤销", @20 ], @[ @"↷ 重做", @21 ], @[ @"剪切", @22 ], @[ @"复制", @23 ],
-                 @[ @"粘贴", @24 ], @[ @"删除", @26 ], @[ @"裁剪", @27 ], @[ @"淡入", @40 ],
-                 @[ @"淡出", @41 ], @[ @"归一化", @42 ]
-             ]) {
-            NSButton *b = button(owner, pair[0], [pair[1] integerValue]);
-            [self.toolButtons addObject:b];
-            [self addSubview:b];
-        }
-        self.wave = [[SKWave alloc] initWithFrame:NSZeroRect];
-        self.wave.owner = owner;
-        self.overview = [[SKWave alloc] initWithFrame:NSZeroRect];
-        self.overview.owner = owner;
-        self.overview.overview = YES;
-        [self addSubview:self.wave];
-        [self addSubview:self.overview];
-        self.transportButtons = [NSMutableArray array];
-        for (NSArray *pair in @[
-                 @[ @"|◀", @37 ], @[ @"▶", @30 ], @[ @"Ⅱ", @35 ], @[ @"●", @32 ], @[ @"循环", @33 ]
-             ]) {
-            NSButton *b = button(owner, pair[0], [pair[1] integerValue]);
-            [self.transportButtons addObject:b];
-            [self addSubview:b];
-        }
-        self.transportButtons[1].contentTintColor = mint();
-        self.transportButtons[3].contentTintColor = NSColor.systemRedColor;
-        self.editButtons = [NSMutableArray array];
-        for (NSArray *pair in @[
-                 @[ @"−", @51 ], @[ @"+", @50 ], @[ @"全曲", @52 ], @[ @"选区", @53 ],
-                 @[ @"全选", @25 ], @[ @"清除选区", @75 ], @[ @"静音", @43 ], @[ @"倒放", @44 ],
-                 @[ @"反相", @45 ], @[ @"添加标记", @34 ], @[ @"改名", @76 ], @[ @"删除标记", @77 ]
-             ]) {
-            NSButton *b = button(owner, pair[0], [pair[1] integerValue]);
-            [self.editButtons addObject:b];
-            [self addSubview:b];
-        }
-        self.timeFields = [NSMutableArray array];
-        self.inspectorLabels = [NSMutableArray array];
-        for (NSString *name in @[ @"起点", @"终点", @"长度" ]) {
-            NSTextField *l = field(name, 12);
-            [self.inspectorLabels addObject:l];
-            [self addSubview:l];
-            NSTextField *f = [[NSTextField alloc] initWithFrame:NSZeroRect];
-            f.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
-            f.alignment = NSTextAlignmentRight;
-            f.target = owner;
-            f.action = @selector(selectionChanged:);
-            f.tag = self.timeFields.count;
-            [f setAccessibilityLabel:[@"选区" stringByAppendingString:name]];
-            [self.timeFields addObject:f];
-            [self addSubview:f];
-        }
-        self.units = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-        [self.units addItemsWithTitles:@[ @"时间", @"样本" ]];
-        self.units.target = owner;
-        self.units.action = @selector(unitsChanged:);
-        [self addSubview:self.units];
-        self.amplitude = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-        [self.amplitude
-            addItemsWithTitles:@[ @"振幅 1×", @"振幅 2×", @"振幅 4×", @"振幅 8×", @"振幅 16×" ]];
-        self.amplitude.target = owner;
-        self.amplitude.action = @selector(amplitudeChanged:);
-        [self addSubview:self.amplitude];
-        self.markers = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-        self.markers.target = owner;
-        self.markers.action = @selector(markerChosen:);
-        [self addSubview:self.markers];
-        self.monitor = [NSSlider sliderWithValue:1
-                                        minValue:0
-                                        maxValue:1
-                                          target:owner
-                                          action:@selector(volumeChanged:)];
-        [self.monitor setAccessibilityLabel:@"监听音量"];
-        [self addSubview:self.monitor];
-        self.follow = [NSButton checkboxWithTitle:@"跟随播放"
-                                           target:owner
-                                           action:@selector(followChanged:)];
-        self.follow.state = NSControlStateValueOn;
-        self.follow.font = [NSFont systemFontOfSize:11];
-        [self addSubview:self.follow];
-        [self setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-    }
-    return self;
-}
-- (void)layout {
-    [super layout];
-    double w = self.bounds.size.width, h = self.bounds.size.height, side = w - 270,
-           transport = h - 116;
-    self.fileLabel.frame = NSMakeRect(170, 22, std::max(150., w - 800), 22);
-    self.formatLabel.frame = NSMakeRect(170, 47, std::max(150., w - 800), 18);
-    double x = w - 614;
-    double widths[] = {158, 110, 232};
-    for (int i = 0; i < 3; ++i) {
-        self.saveButtons[i].frame = NSMakeRect(x, 25, widths[i], 30);
-        x += widths[i] + 10;
-    }
-    self.notes.frame = NSMakeRect(w - 48, 25, 30, 30);
-    x = 18;
-    for (NSButton *b in self.toolButtons) {
-        double width = b.tag == 42 ? 80 : 64;
-        b.frame = NSMakeRect(x, 90, width, 30);
-        x += width + 7;
-    }
-    self.overview.frame = NSMakeRect(12, 164, side - 24, 54);
-    self.wave.frame = NSMakeRect(0, 230, side, std::max(150., transport - 270));
-    for (int i = 0; i < 4; ++i)
-        self.editButtons[i].frame = NSMakeRect(18 + i * 58, transport - 34, 52, 26);
-    self.follow.frame = NSMakeRect(side - 230, transport - 32, 100, 24);
-    self.amplitude.frame = NSMakeRect(side - 125, transport - 34, 110, 26);
-    self.units.frame = NSMakeRect(side + 16, 172, 238, 28);
-    for (int i = 0; i < 3; ++i) {
-        self.inspectorLabels[i].frame = NSMakeRect(side + 18, 216 + i * 34, 42, 22);
-        self.timeFields[i].frame = NSMakeRect(side + 64, 212 + i * 34, 188, 26);
-    }
-    self.editButtons[4].frame = NSMakeRect(side + 18, 322, 70, 28);
-    self.editButtons[5].frame = NSMakeRect(side + 100, 322, 100, 28);
-    for (int i = 6; i <= 8; ++i)
-        self.editButtons[i].frame = NSMakeRect(side + 18 + (i - 6) * 80, 446, 72, 28);
-    self.markers.frame = NSMakeRect(side + 18, 522, 234, 28);
-    self.editButtons[9].frame = NSMakeRect(side + 18, 560, 88, 28);
-    self.editButtons[10].frame = NSMakeRect(side + 111, 560, 54, 28);
-    self.editButtons[11].frame = NSMakeRect(side + 170, 560, 82, 28);
-    x = 20;
-    for (NSButton *b in self.transportButtons) {
-        b.frame = NSMakeRect(x, transport + 26, 46, 34);
-        x += 55;
-    }
-    self.clockLabel.frame = NSMakeRect(315, transport + 20, 220, 30);
-    self.playState.frame = NSMakeRect(315, transport + 53, 300, 20);
-    self.meterLabel.frame = NSMakeRect(w - 390, transport + 15, 230, 22);
-    self.monitor.frame = NSMakeRect(w - 135, transport + 35, 110, 24);
-    self.statusLabel.frame = NSMakeRect(20, h - 25, w - 40, 20);
-    [self.wave updateKnob];
-}
-- (void)drawRect:(NSRect)r {
-    [bg() setFill];
-    fill(self.bounds);
-    double w = self.bounds.size.width, h = self.bounds.size.height, side = w - 270, t = h - 116;
-    [panelColor() setFill];
-    fill(NSMakeRect(0, 0, w, 74));
-    fill(NSMakeRect(0, 76, w, 58));
-    fill(NSMakeRect(side, 134, 270, t - 134));
-    fill(NSMakeRect(0, t, w, 88));
-    label(@"声刻", NSMakePoint(30, 18), 24, mint());
-    label(@"C++ · AUDIO EDITOR", NSMakePoint(30, 48), 9, NSColor.secondaryLabelColor);
-    label(@"全局总览", NSMakePoint(22, 142), 11, NSColor.secondaryLabelColor);
-    label(@"滚轮随指针缩放 · 旋钮调音量 · 选区拖出 WAV", NSMakePoint(140, 142), 11,
-          NSColor.secondaryLabelColor);
-    label(@"时间选区", NSMakePoint(side + 18, 146), 13, NSColor.labelColor);
-    label(@"音量与处理", NSMakePoint(side + 18, 374), 13, NSColor.labelColor);
-    label(@"选中片段，在波形上方旋钮滚动调音量", NSMakePoint(side + 18, 404), 11,
-          NSColor.secondaryLabelColor);
-    label(@"点别处完成，边界自动平滑衔接", NSMakePoint(side + 18, 424), 11,
-          NSColor.secondaryLabelColor);
-    label(@"临时标记", NSMakePoint(side + 18, 494), 13, NSColor.labelColor);
-    label(@"拖出：WAV · 48 kHz · 24-bit · 立体声", NSMakePoint(side + 18, 610), 11,
-          NSColor.secondaryLabelColor);
-    label(@"首尾自动加 15 ms 淡入淡出", NSMakePoint(side + 18, 630), 11,
-          NSColor.secondaryLabelColor);
-    label(@"监听音量", NSMakePoint(w - 130, t + 12), 11, NSColor.secondaryLabelColor);
-    for (int c = 0; c < 2; ++c) {
-        double y = t + 46 + c * 17;
-        [color(1, 1, 1, .06) setFill];
-        fill(NSMakeRect(w - 390, y, 220, 8));
-        double db = 20 * log10(std::max(.000001f, self.owner->meter[c]));
-        [self.owner->clipped[c] ? NSColor.systemRedColor : mint() setFill];
-        fill(NSMakeRect(w - 390, y, 220 * std::clamp((db + 60) / 60, 0., 1.), 8));
-    }
-    line(NSMakePoint(side, 134), NSMakePoint(side, t), color(1, 1, 1, .1));
-}
-- (void)refresh {
-    auto &a = self.owner->editor;
-    self.fileLabel.stringValue =
-        [NSString stringWithFormat:@"%@%@", self.owner.fileName, a.dirty() ? @"  ●" : @""];
-    NSString *codec =
-        self.owner->source ? ns(self.owner->source->encoding.label()) : @"WAV · 24-bit";
-    self.formatLabel.stringValue =
-        a.state.audio.frames() ? [NSString stringWithFormat:@"%@ · %@ · %.1f kHz",
-                                                            ns(timeText(a.state.audio.seconds())),
-                                                            codec, a.state.audio.rate / 1000]
-                               : @"从文件打开，处理后直接保存";
-    self.statusLabel.stringValue = self.owner.status ?: @"";
-    BOOL enabled = [self.owner canEdit], has = a.state.audio.frames() > 0,
-         selected = !a.state.selection.empty();
-    for (NSButton *b in self.saveButtons)
-        b.enabled = enabled && has && (b.tag == 16 || bool(self.owner->source));
-    for (NSButton *b in self.toolButtons) {
-        b.enabled = enabled && has;
-        if (b.tag == 20)
-            b.enabled = enabled && a.canUndo();
-        if (b.tag == 21)
-            b.enabled = enabled && a.canRedo();
-        if (b.tag == 24)
-            b.enabled = enabled && a.hasClipboard;
-        if (b.tag == 22 || b.tag == 23 || b.tag == 26 || b.tag == 27 || b.tag == 40 || b.tag == 41)
-            b.enabled = enabled && selected;
-    }
-    for (NSButton *b in self.editButtons)
-        b.enabled = enabled && has;
-    self.editButtons[3].enabled = enabled && selected;
-    self.editButtons[5].enabled = enabled && selected;
-    self.units.enabled = enabled;
-    BOOL samples = self.units.indexOfSelectedItem == 1;
-    Frame values[] = {a.state.selection.begin, a.state.selection.end, a.state.selection.size()};
-    for (int i = 0; i < 3; ++i) {
-        self.timeFields[i].enabled = enabled && has;
-        self.timeFields[i].stringValue =
-            samples ? [NSString stringWithFormat:@"%lld", (long long)values[i]]
-                    : ns(timeText(values[i] / a.state.audio.rate));
-    }
-    NSInteger old = self.markers.indexOfSelectedItem;
-    [self.markers removeAllItems];
-    for (auto &m : a.state.audio.markers)
-        [self.markers
-            addItemWithTitle:[NSString stringWithFormat:@"%@  %@",
-                                                        ns(timeText(m.frame / a.state.audio.rate)),
-                                                        ns(m.name)]];
-    if (!a.state.audio.markers.size())
-        [self.markers addItemWithTitle:@"尚无标记"];
-    else if (old >= 0 && old < self.markers.numberOfItems)
-        [self.markers selectItemAtIndex:old];
-    self.markers.enabled = enabled && !a.state.audio.markers.empty();
-    self.editButtons[10].enabled = self.editButtons[11].enabled = self.markers.enabled;
-    self.wave.needsDisplay = YES;
-    self.overview.needsDisplay = YES;
-    self.needsDisplay = YES;
-    [self.wave updateKnob];
-    [self refreshTransport];
-}
-- (void)refreshTransport {
-    SKApp *o = self.owner;
-    self.clockLabel.stringValue = ns(
-        timeText(o.recording ? o.recorder.currentTime : o.playhead / o->editor.state.audio.rate));
-    self.playState.stringValue = o.recording    ? @"录音中"
-                                 : o.previewing ? @"效果预听 · 未应用"
-                                 : o.playing    ? @"播放中 · 空格停止"
-                                 : o.paused     ? @"暂停 · P / 逗号继续"
-                                                : @"停止 · 空格播放 / Shift + 空格至末尾";
-    self.transportButtons[1].title = (o.playing || o.paused) ? @"■" : @"▶";
-    self.transportButtons[1].enabled = [o canEdit] && o->editor.state.audio.frames() > 0;
-    self.transportButtons[2].enabled = (o.playing || o.paused) && [o canEdit];
-    self.transportButtons[3].enabled = !o.busy && !o.panelOpen;
-    self.transportButtons[3].title = o.recording ? @"■" : @"●";
-    self.transportButtons[4].contentTintColor = o.loop ? mint() : NSColor.secondaryLabelColor;
-    self.meterLabel.stringValue = [NSString
-        stringWithFormat:@"L %5.1f    R %5.1f dBFS", 20 * log10(std::max(.000001f, o->holds[0])),
-                         20 * log10(std::max(.000001f, o->holds[1]))];
-    self.wave.needsDisplay = YES;
-    self.needsDisplay = YES;
-}
-- (void)mouseDown:(NSEvent *)e {
-    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
-    if (e.clickCount == 2 && p.y < 74) {
-        [self.owner.window maximize:nil];
-        return;
-    }
-    if (p.y > self.bounds.size.height - 116 && p.x > self.bounds.size.width - 400 &&
-        p.x < self.bounds.size.width - 150) {
-        for (int c = 0; c < 2; ++c) {
-            self.owner->holds[c] = 0;
-            self.owner->clipped[c] = false;
-        }
-    }
-    [self.owner flushGain];
-    [self.owner refresh];
-    [self.window makeFirstResponder:self.wave];
-}
-@end
+#include "Presentation.inc"
 
 @implementation SKApp
+- (void)rememberView {
+    previousView = std::make_pair(editor.viewStart, editor.viewLength);
+}
+- (void)tabChanged:(id)sender {
+    [self.root.inspectorScroll.contentView scrollToPoint:NSZeroPoint];
+    [self refresh];
+    [self.window makeFirstResponder:self.root.wave];
+}
+- (void)markerJump:(id)sender {
+    NSInteger index = [sender tag];
+    if (index < 0 || index >= NSInteger(editor.state.audio.markers.size()))
+        return;
+    self.root.selectedMarkerIndex = index;
+    Frame f = editor.state.audio.markers[index].frame;
+    [self select:{f, f}];
+    editor.viewStart = f - editor.viewLength / 2;
+    editor.clampView();
+    [self refresh];
+}
+- (void)markerMenu:(id)sender {
+    self.root.selectedMarkerIndex = [sender tag];
+    NSMenu *menu = [NSMenu new];
+    [menu addItem:[self item:@"改名…" key:@"" tag:76]];
+    [menu addItem:[self item:@"删除" key:@"" tag:77]];
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, 24) inView:sender];
+}
 - (BOOL)canEdit {
     return !self.busy && !self.recording && !self.panelOpen;
 }
@@ -1007,7 +840,7 @@ static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
     self.window.title = @"声刻 C++";
     self.window.titlebarAppearsTransparent = YES;
     self.window.backgroundColor = panelColor();
-    self.window.minSize = NSMakeSize(1120, 790);
+    self.window.contentMinSize = NSMakeSize(1080, 700);
     self.window.releasedWhenClosed = NO;
     self.root = [[SKRoot alloc] initWithOwner:self];
     self.window.contentView = self.root;
@@ -1024,7 +857,7 @@ static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
         else
             path = std::filesystem::path(str(NSHomeDirectory())) /
                    "Library/Application Support/WaveStudio/使用建议.md";
-        notesStore = std::make_unique<Notes>(path, "0.6.0-cpp");
+        notesStore = std::make_unique<Notes>(path, "0.6.1-cpp");
     } catch (const std::exception &e) {
         self.status = ns(e.what());
     }
@@ -1208,6 +1041,12 @@ static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
         }
         completion:^{
             self->editor.load(*d);
+            self->previousView.reset();
+            for (int c = 0; c < 2; ++c) {
+                self->meter[c] = 0;
+                self->holds[c] = 0;
+                self->clipped[c] = false;
+            }
             self->source = *src;
             self.fileName = url.lastPathComponent;
             self.playhead = 0;
@@ -1424,6 +1263,7 @@ static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
     playRange = range;
     scheduled = std::max(range.begin, start);
     origin = scheduled;
+    lastMeterElapsed = 0;
     self.playhead = scheduled;
     self.previewing = preview;
     AVAudioFormat *format =
@@ -1521,20 +1361,44 @@ static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
                 editor.clampView();
                 self.root.overview.needsDisplay = YES;
             }
-            Frame a = std::max<Frame>(playRange.begin, self.playhead - 256),
-                  b = std::min(playRange.end, self.playhead + 256);
+            std::vector<Range> ranges;
+            if (self.loop && elapsed - lastMeterElapsed >= playRange.size())
+                ranges.push_back(playRange);
+            else if (self.loop) {
+                Frame before = playRange.begin +
+                               (origin - playRange.begin + lastMeterElapsed) % playRange.size();
+                if (self.playhead < before) {
+                    ranges.push_back({before, playRange.end});
+                    ranges.push_back({playRange.begin, self.playhead});
+                } else
+                    ranges.push_back({before, self.playhead});
+            } else
+                ranges.push_back(
+                    {std::min(playRange.end, origin + lastMeterElapsed), self.playhead});
             for (int c = 0; c < 2; ++c) {
                 float value = 0;
-                if (c < playback.channels && a < b) {
-                    auto p = playback.peak({a, b}, c);
-                    value = std::max(abs(p.low), abs(p.high)) *
-                            gainMultiplier(self.playhead, editor.state.selection,
-                                           self.previewing ? 0 : editor.pendingDB, playback.rate);
-                }
+                if (c < playback.channels)
+                    for (auto r : ranges) {
+                        if (r.empty())
+                            continue;
+                        if (!self.previewing && editor.pendingDB != 0) {
+                            auto values = playback.samples(r);
+                            for (Frame f = r.begin; f < r.end; ++f)
+                                value = std::max(
+                                    value,
+                                    std::abs(values[size_t(f - r.begin) * playback.channels + c] *
+                                             gainMultiplier(f, editor.state.selection,
+                                                            editor.pendingDB, playback.rate)));
+                        } else {
+                            auto p = playback.peak(r, c);
+                            value = std::max({value, std::abs(p.low), std::abs(p.high)});
+                        }
+                    }
                 meter[c] = std::max(value, meter[c] * .72f);
                 holds[c] = std::max(holds[c], value);
                 clipped[c] |= value >= 1;
             }
+            lastMeterElapsed = elapsed;
         }
     } else if (self.recording) {
         [self.recorder updateMeters];
@@ -1607,21 +1471,25 @@ static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
     [self refresh];
 }
 - (void)selectionChanged:(NSTextField *)field {
-    if (![self canEdit])
+    if (![self canEdit] || self.applyingSelection)
         return;
+    self.applyingSelection = YES;
     try {
-        BOOL samples = self.root.units.indexOfSelectedItem == 1;
-        Frame start = parseTime(str(self.root.timeFields[0].stringValue), editor.state.audio.rate,
-                                samples),
-              end = field.tag == 2 ? start + parseTime(str(self.root.timeFields[2].stringValue),
-                                                       editor.state.audio.rate, samples)
-                                   : parseTime(str(self.root.timeFields[1].stringValue),
-                                               editor.state.audio.rate, samples);
-        [self select:{start, end}];
+        NSMutableArray<NSString *> *values = [NSMutableArray array];
+        for (NSTextField *f in self.root.timeFields)
+            [values addObject:[(f.currentEditor ? f.currentEditor.string : f.stringValue) copy]];
+        BOOL samples = self.root.units.selectedSegment == 1;
+        Frame start = parseTime(str(values[0]), editor.state.audio.rate, samples);
+        Frame end = field.tag == 2
+                        ? start + parseTime(str(values[2]), editor.state.audio.rate, samples)
+                        : parseTime(str(values[1]), editor.state.audio.rate, samples);
+        editor.state.audio.check({start, end});
         [self.window makeFirstResponder:self.root.wave];
+        [self select:{start, end}];
     } catch (const std::exception &e) {
         [self error:ns(e.what())];
     }
+    self.applyingSelection = NO;
 }
 - (void)unitsChanged:(id)sender {
     [self refresh];
@@ -1676,29 +1544,37 @@ static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
         [self error:@"使用建议存储不可用。"];
         return;
     }
-    if (!self.notesPanel) {
-        self.notesPanel = [[NSPanel alloc]
-            initWithContentRect:NSMakeRect(0, 0, 610, 450)
-                      styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                NSWindowStyleMaskResizable
-                        backing:NSBackingStoreBuffered
-                          defer:NO];
-        self.notesPanel.title = @"使用建议 · 0.6.0 C++";
-        self.notesPanel.releasedWhenClosed = NO;
-        self.notesPanel.delegate = self;
-        self.notesPanel.minSize = NSMakeSize(500, 350);
-        NSView *v = self.notesPanel.contentView;
-        NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(16, 50, 578, 350)];
-        scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    if (!self.notesOverlay) {
+        NSView *v = [[NSView alloc]
+            initWithFrame:NSMakeRect(self.root.bounds.size.width - 628, 82, 610, 450)];
+        v.wantsLayer = YES;
+        v.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+        v.layer.cornerRadius = 12;
+        v.layer.borderWidth = 1;
+        v.layer.borderColor = color(1, 1, 1, .18).CGColor;
+        v.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
+        self.notesOverlay = v;
+        NSTextField *title = field(@"使用建议 · v0.6.1", 17);
+        title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
+        title.frame = NSMakeRect(16, 412, 578, 24);
+        [v addSubview:title];
+        NSTextField *hint =
+            field(@"随时记录，关闭即保存；升级版本也会保留。可拖入 .md 追加建议。", 12);
+        hint.textColor = NSColor.secondaryLabelColor;
+        hint.frame = NSMakeRect(16, 380, 578, 20);
+        [v addSubview:hint];
+        NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(16, 52, 578, 316)];
         scroll.hasVerticalScroller = YES;
         scroll.borderType = NSBezelBorder;
-        self.notesText = [[SKNotesView alloc] initWithFrame:NSMakeRect(0, 0, 578, 350)];
+        self.notesText = [[SKNotesView alloc] initWithFrame:NSMakeRect(0, 0, 578, 316)];
         ((SKNotesView *)self.notesText).owner = self;
         [self.notesText registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
         self.notesText.richText = NO;
         self.notesText.editable = YES;
         self.notesText.selectable = YES;
         self.notesText.allowsUndo = YES;
+        self.notesText.automaticQuoteSubstitutionEnabled = NO;
+        self.notesText.automaticDashSubstitutionEnabled = NO;
         self.notesText.font = [NSFont systemFontOfSize:14];
         self.notesText.textContainerInset = NSMakeSize(12, 12);
         self.notesText.verticallyResizable = YES;
@@ -1707,25 +1583,21 @@ static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
         self.notesText.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
         self.notesText.textContainer.widthTracksTextView = YES;
         self.notesText.delegate = self;
+        [self.notesText setAccessibilityLabel:@"使用建议正文"];
         scroll.documentView = self.notesText;
         [v addSubview:scroll];
-        NSTextField *hint = field(@"随时记录，关闭即保存；升级保留全文。拖入 .md 可追加。", 12);
-        hint.frame = NSMakeRect(16, 414, 578, 22);
-        hint.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
-        [v addSubview:hint];
-        self.notesStatus = field(@"已保存", 11);
-        self.notesStatus.frame = NSMakeRect(16, 15, 470, 24);
-        self.notesStatus.autoresizingMask = NSViewWidthSizable;
+        self.notesStatus = field(@"已保存 · v0.6.1", 11);
+        self.notesStatus.textColor = NSColor.secondaryLabelColor;
+        self.notesStatus.frame = NSMakeRect(16, 16, 470, 20);
         [v addSubview:self.notesStatus];
         NSButton *close = button(self, @"关闭", 71);
         close.frame = NSMakeRect(516, 12, 78, 28);
-        close.autoresizingMask = NSViewMinXMargin;
         [v addSubview:close];
-        [self.notesPanel center];
+        [self.root addSubview:v];
     }
     self.notesText.string = ns(notesStore->body);
-    [self.notesPanel makeKeyAndOrderFront:nil];
-    [self.notesPanel makeFirstResponder:self.notesText];
+    self.notesOverlay.hidden = NO;
+    [self.window makeFirstResponder:self.notesText];
 }
 - (BOOL)saveNotes {
     if (!notesStore || !self.notesText)
@@ -1744,23 +1616,50 @@ static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
 }
 - (void)command:(id)sender {
     NSInteger tag = [sender isKindOfClass:NSNumber.class] ? [sender integerValue] : [sender tag];
+    if (tag == 80) {
+        self.muted = !self.muted;
+        self.player.volume = self.muted ? 0 : self.volume;
+        [self.root refreshTransport];
+        [self.window makeFirstResponder:self.root.wave];
+        return;
+    }
+    if (tag == 81) {
+        for (int c = 0; c < 2; ++c) {
+            holds[c] = 0;
+            clipped[c] = false;
+        }
+        [self.root refreshTransport];
+        [self.window makeFirstResponder:self.root.wave];
+        return;
+    }
+    if (tag == 78) {
+        [self selectionChanged:self.root.timeFields[0]];
+        return;
+    }
     if (tag == 61) {
         [self showWorkflow];
         return;
     }
     if (tag == 70) {
+        if (self.notesOverlay && !self.notesOverlay.hidden) {
+            [self command:@71];
+            return;
+        }
         [self showNotes];
         return;
     }
     if (tag == 71) {
-        if ([self saveNotes])
-            [self.notesPanel close];
+        if ([self saveNotes]) {
+            self.notesOverlay.hidden = YES;
+            [self refresh];
+            [self.window makeFirstResponder:self.root.wave];
+        }
         return;
     }
     if (tag == 1) {
         [NSApp orderFrontStandardAboutPanelWithOptions:@{
             NSAboutPanelOptionApplicationName : @"声刻 C++",
-            NSAboutPanelOptionApplicationVersion : @"0.6.0 开发预览"
+            NSAboutPanelOptionApplicationVersion : @"0.6.1 开发预览"
         }];
         return;
     }
@@ -1904,7 +1803,7 @@ static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
         case 76:
         case 77: {
             auto d = editor.state.audio;
-            NSInteger i = self.root.markers.indexOfSelectedItem;
+            NSInteger i = self.root.selectedMarkerIndex;
             if (i < 0 || i >= NSInteger(d.markers.size()))
                 break;
             if (tag == 77)
@@ -1998,18 +1897,31 @@ static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
             return;
         }
         case 50:
+            [self rememberView];
             editor.zoom(2, editor.state.selection.begin);
             break;
         case 51:
+            [self rememberView];
             editor.zoom(.5, editor.state.selection.begin);
             break;
         case 52:
+            [self rememberView];
             editor.fit();
             break;
         case 53:
+            [self rememberView];
             if (!editor.state.selection.empty()) {
                 editor.viewStart = editor.state.selection.begin;
                 editor.viewLength = editor.state.selection.size();
+                editor.clampView();
+            }
+            break;
+        case 54:
+            if (previousView) {
+                auto old = *previousView;
+                [self rememberView];
+                editor.viewStart = old.first;
+                editor.viewLength = old.second;
                 editor.clampView();
             }
             break;
@@ -2022,7 +1934,7 @@ static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
                 @"选区上方旋钮调音量，点击别处提交。\n选区拖出 WAV 48k/24-bit/立体声，首尾 15 ms "
                 @"淡化。\nDelete 删除自动衔接，删开头自动淡入。\n⌘S 覆盖；⇧⌘S 可选格式副本。\nM "
                 @"添加标记；D/G 淡入淡出；R/T 缩放；Q/W "
-                @"显示选区两端。\n工作流菜单已预留入口。右上角 ! 记录使用建议。";
+                @"显示选区两端，E 恢复上一视图。\n工作流菜单已预留入口。右上角 ! 记录使用建议。";
             [a runModal];
             break;
         }
@@ -2118,6 +2030,15 @@ static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
         return YES;
     }
     NSString *k = e.charactersIgnoringModifiers.lowercaseString;
+    if ([k isEqualToString:@"e"] && previousView) {
+        auto old = *previousView;
+        [self rememberView];
+        editor.viewStart = old.first;
+        editor.viewLength = old.second;
+        editor.clampView();
+        [self refresh];
+        return YES;
+    }
     NSDictionary *keys = @{
         @"p" : @35,
         @"," : @35,
@@ -2245,7 +2166,7 @@ static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
     NSMenu *view = menu(@"显示");
     for (NSArray *p in @[
              @[ @"放大", @50 ], @[ @"缩小", @51 ], @[ @"显示全曲", @52 ], @[ @"缩放至选区", @53 ],
-             @[ @"最大化 / 还原窗口", @55 ]
+             @[ @"恢复上次视图", @54 ], @[ @"最大化 / 还原窗口", @55 ]
          ])
         [view addItem:[self item:p[0]
                              key:[p[1] integerValue] == 52 ? @"0" : @""
@@ -2280,8 +2201,6 @@ static NSButton *button(SKApp *owner, NSString *title, NSInteger tag) {
     }
 }
 - (BOOL)windowShouldClose:(NSWindow *)window {
-    if (window == self.notesPanel)
-        return [self saveNotes];
     if (window != self.window)
         return YES;
     if (self.busy || self.recording || self.panelOpen || self.activeDrags) {

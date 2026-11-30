@@ -16,7 +16,7 @@ mv -f "$APP/Contents/MacOS/.ShengkeCPP.new" "$APP/Contents/MacOS/ShengkeCPP"
 python3 - <<'PY'
 import plistlib,pathlib
 info=plistlib.loads(pathlib.Path('Resources/Info.plist').read_bytes())
-info.update(CFBundleExecutable='ShengkeCPP',CFBundleIdentifier='local.shengke.cpp',CFBundleName='声刻 C++',CFBundleDisplayName='声刻 C++',CFBundleShortVersionString='0.6.0',CFBundleVersion='8')
+info.update(CFBundleExecutable='ShengkeCPP',CFBundleIdentifier='local.shengke.cpp',CFBundleName='声刻 C++',CFBundleDisplayName='声刻 C++',CFBundleShortVersionString='0.6.1',CFBundleVersion='9')
 pathlib.Path('dist/声刻 C++.app/Contents/Info.plist').write_bytes(plistlib.dumps(info))
 PY
 cp LICENSE NOTICE.md Resources/AppIcon.icns "$APP/Contents/Resources/"

@@ -29,8 +29,8 @@
                                      timestamp:NSProcessInfo.processInfo.systemUptime
                                   windowNumber:self.window.windowNumber
                                        context:nil
-                                    characters:@" "
-                   charactersIgnoringModifiers:@" "
+                                    characters:code == 14 ? @"e" : @" "
+                   charactersIgnoringModifiers:code == 14 ? @"e" : @" "
                                      isARepeat:repeat
                                        keyCode:code];
         [NSApp postEvent:e atStart:NO];
@@ -94,6 +94,78 @@
         [self flushGain];
         check(editor.pendingDB == 0 && editor.canUndo(), "gain commits from UI");
         [self command:@20];
+        double beforeZoom = editor.viewLength;
+        [self.root.editButtons[1] performClick:nil];
+        check(editor.viewLength < beforeZoom, "zoom toolbar operates");
+        key(14);
+        check(editor.viewLength == beforeZoom, "E restores previous viewport");
+        [self select:{1, 1001}];
+        self.root.units.selectedSegment = 0;
+        [self unitsChanged:self.root.units];
+        check([self.root.timeFields[0].stringValue hasSuffix:@"000021"],
+              "time field retains sub-millisecond selection");
+        self.root.units.selectedSegment = 1;
+        [self unitsChanged:self.root.units];
+        check([self.root.timeFields[0].stringValue isEqualToString:@"1"],
+              "sample segment shows exact frame");
+        self.root.timeFields[0].stringValue = @"100";
+        self.root.timeFields[1].stringValue = @"300";
+        [self.root.editButtons[10] performClick:nil];
+        check(editor.state.selection.begin == 100 && editor.state.selection.end == 300,
+              "set endpoints applies both fields");
+        [self.root.timeFields[0] selectText:nil];
+        self.root.timeFields[0].currentEditor.string = @"150";
+        [self.root.editButtons[10] performClick:nil];
+        check(editor.state.selection.begin == 150 && editor.state.selection.end == 300,
+              "set endpoints commits active field editor text");
+        self.root.units.selectedSegment = 0;
+        [self unitsChanged:self.root.units];
+        bool mutedBefore = self.muted;
+        auto audioRevision = editor.state.audio.revision;
+        [self.root.mute performClick:nil];
+        check(self.muted != mutedBefore && editor.state.audio.revision == audioRevision,
+              "monitor mute leaves document unchanged");
+        [self.root.mute performClick:nil];
+        self.root.tabs.selectedSegment = 1;
+        [self tabChanged:self.root.tabs];
+        check(!self.root.markerControls[0].hidden && self.root.units.hidden,
+              "marker tab switches content");
+        size_t count = editor.state.audio.markers.size();
+        [self.root.editButtons[9] performClick:nil];
+        check(editor.state.audio.markers.size() == count + 1, "marker tab adds marker");
+        NSButton *marker = (NSButton *)self.root.markerControls[1];
+        [marker performClick:nil];
+        check(self.playhead == editor.state.audio.markers[0].frame,
+              "marker row navigates to frame");
+        self.root.selectedMarkerIndex = 0;
+        [self command:@77];
+        check(editor.state.audio.markers.size() == count, "marker delete action");
+        [self command:@20];
+        [self command:@20];
+        self.root.tabs.selectedSegment = 0;
+        [self tabChanged:self.root.tabs];
+        // A transient at one sample must still be captured between UI timer ticks.
+        std::vector<float> transient(48000 * 2, 0);
+        transient[2000 * 2] = .99;
+        transient[2000 * 2 + 1] = .5;
+        auto originalAudio = editor.state.audio;
+        editor.load(Document::from(48000, 2, std::move(transient)));
+        [self select:{0, 0}];
+        [self command:@81];
+        [self command:@30];
+        spin(.3);
+        check(holds[0] > .98 && holds[1] > .49,
+              "source meter catches transient between ticks while muted");
+        [self stop];
+        [self.root.meters.peakButtons[0] performClick:nil];
+        check(holds[0] == 0 && holds[1] == 0 && !clipped[0],
+              "peak reset button clears hold and clip");
+        editor.load(originalAudio);
+        [self select:{96000, 264000}];
+        bool icons = true;
+        for (SKActionButton *b in self.root.toolButtons)
+            icons &= symbolImage(b.symbol, 15, NSColor.whiteColor) != nil;
+        check(icons, "all toolbar symbols resolve");
         [self saveCopy];
         spin(.3);
         check(self.savePanel != nil && self.window.attachedSheet != nil,
@@ -102,12 +174,14 @@
         spin(.3);
         check(!self.panelOpen && self.savePanel == nil, "copy cancel releases editor");
         [self showNotes];
+        check(!self.notesOverlay.hidden && self.notesOverlay.superview == self.root,
+              "notes open inside main window");
         self.notesText.string = @"中文使用建议\n保留内容";
         check([self saveNotes], "notes save");
-        [self.notesPanel close];
+        [self command:@71];
         [self showNotes];
         check([self.notesText.string containsString:@"保留内容"], "notes reopen preserves body");
-        [self.notesPanel close];
+        [self command:@71];
         NSRect original = self.window.frame;
         [self.window maximize:nil];
         spin(.35);
@@ -115,20 +189,69 @@
         [self.window maximize:nil];
         spin(.35);
         check(NSEqualRects(self.window.frame, original), "window restores");
-        self.window.contentView.frame = NSMakeRect(0, 0, 1120, 790);
+        auto snapshot = [&](NSString *name) {
+            [self.root layoutSubtreeIfNeeded];
+            spin(.08);
+            self.root.needsDisplay = YES;
+            [self.root displayIfNeeded];
+            NSBitmapImageRep *image =
+                [self.root bitmapImageRepForCachingDisplayInRect:self.root.bounds];
+            [self.root cacheDisplayInRect:self.root.bounds toBitmapImageRep:image];
+            NSString *path = [[self.renderPath stringByDeletingLastPathComponent]
+                stringByAppendingPathComponent:name];
+            check([[image representationUsingType:NSBitmapImageFileTypePNG
+                                       properties:@{}] writeToFile:path atomically:YES],
+                  str(name).c_str());
+        };
+        [self.window setContentSize:NSMakeSize(1080, 700)];
         [self.root layoutSubtreeIfNeeded];
         check(NSMaxX(self.root.saveButtons.lastObject.frame) < NSMinX(self.root.notes.frame),
               "minimum width buttons do not overlap");
+        check(NSMaxY(self.root.inspectorScroll.frame) <= NSMinY(self.root.meters.frame),
+              "inspector scroll stays above transport");
+        snapshot(@"restored-small.png");
+        self.root.tabs.selectedSegment = 1;
+        [self tabChanged:self.root.tabs];
+        snapshot(@"restored-markers.png");
+        self.root.tabs.selectedSegment = 0;
+        [self tabChanged:self.root.tabs];
+        self.root.units.selectedSegment = 1;
+        [self unitsChanged:self.root.units];
+        editor.viewStart = 95980;
+        editor.viewLength = 80;
+        [self refresh];
+        snapshot(@"restored-samples.png");
         [self.window setContentSize:NSMakeSize(1280, 820)];
+        self.root.units.selectedSegment = 0;
+        editor.fit();
         [self select:{96000, 264000}];
-        [self.root layoutSubtreeIfNeeded];
-        [self.root displayIfNeeded];
-        NSBitmapImageRep *image =
-            [self.root bitmapImageRepForCachingDisplayInRect:self.root.bounds];
-        [self.root cacheDisplayInRect:self.root.bounds toBitmapImageRep:image];
-        check([[image representationUsingType:NSBitmapImageFileTypePNG
-                                   properties:@{}] writeToFile:self.renderPath atomically:YES],
-              "actual window snapshot");
+        [self command:@30];
+        spin(.25);
+        snapshot(@"restored-playing.png");
+        [self stop];
+        [self showNotes];
+        snapshot(@"restored-notes.png");
+        [self command:@71];
+        [self select:{0, 0}];
+        check(!self.root.overview.hidden, "overview remains visible after notes close");
+        snapshot(@"restored-full.png");
+        [self select:{96000, 264000}];
+        snapshot(self.renderPath.lastPathComponent);
+        self.busy = YES;
+        self.status = @"正在处理音频…";
+        [self refresh];
+        check(!self.root.busyOverlay.hidden, "busy operation shows blocking progress overlay");
+        snapshot(@"restored-busy.png");
+        self.busy = NO;
+        [self refresh];
+        auto document = editor.state.audio;
+        editor.load(Document());
+        self.fileName = @"未打开音频";
+        self.playhead = 0;
+        self.status = @"打开一段音频，开始剪辑";
+        [self refresh];
+        snapshot(@"restored-empty.png");
+        editor.load(document);
         std::cout << "UI checks: " << checks << ", failures: 0" << std::endl;
         [self stop];
         std::exit(0);
