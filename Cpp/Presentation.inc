@@ -244,7 +244,7 @@ static void plain(NSButton *button, NSString *name) {
                                      a.state.selection.empty() ? @"处理整段" : @"处理选区",
                                      duration],
           NSMakePoint(45, 294), 11, tint);
-    textIn(@"选中片段后，在波形上方的小旋钮滚动鼠标滚轮调音量；点别处即完成，边界自动平滑衔接。",
+    textIn(@"选中片段后，滚轮调小旋钮音量，旁边可填过渡毫秒数；点别处完成，两侧自动平滑衔接。",
            NSMakeRect(18, 330, 244, 72), 12, secondary(), NO, YES);
     textIn(@"拖出选区：WAV · 48 kHz · 24-bit · 立体声\n首尾自动加 15 ms 淡入淡出",
            NSMakeRect(18, 394, 244, 42), 11, secondary(), NO, YES);
@@ -694,8 +694,9 @@ static void plain(NSButton *button, NSString *name) {
 }
 - (void)refreshTransport {
     SKApp *o = self.owner;
-    self.clockLabel.stringValue = ns(
-        timeText(o.recording ? o.recorder.currentTime : o.playhead / o->editor.state.audio.rate));
+    self.clockLabel.stringValue =
+        ns(timeText(o.recording ? (o->capture ? o->capture->seconds() : 0)
+                                : o.playhead / o->editor.state.audio.rate));
     auto r = o->editor.state.selection;
     double seconds = r.size() / o->editor.state.audio.rate;
     NSString *scope = r.empty()     ? @"从光标到末尾"

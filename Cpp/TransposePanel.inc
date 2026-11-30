@@ -178,6 +178,8 @@ static std::string inputText(NSTextField *field) {
     }
 }
 - (void)controlTextDidChange:(NSNotification *)notification {
+    if (notification.object == self.root.wave.knob.fadeField)
+        [self gainFadeChanged:notification.object];
     if (self.parallelPanel && ([self.compressorFields containsObject:notification.object] ||
                                notification.object == self.parallelMixField ||
                                notification.object == self.parallelOutputField))

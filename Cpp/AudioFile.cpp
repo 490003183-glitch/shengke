@@ -409,7 +409,7 @@ static OSStatus supply(AudioConverterRef, UInt32 *count, AudioBufferList *data,
     input.cursor += *count;
     return noErr;
 }
-Document exportClip(const Document &d, Range r, double db) {
+Document exportClip(const Document &d, Range r, double db, double gainFadeMS) {
     d.check(r);
     if (r.empty())
         throw std::runtime_error("请先选择片段。");
@@ -420,7 +420,7 @@ Document exportClip(const Document &d, Range r, double db) {
         for (int c = 0; c < 2; ++c)
             input.samples[size_t(i) * 2 + c] =
                 v[size_t(i) * d.channels + std::min(c, d.channels - 1)] *
-                gainMultiplier(r.begin + i, r, db, d.rate);
+                gainMultiplier(r.begin + i, r, db, d.rate, gainFadeMS);
     auto a = floatFormat(d.rate, 2), b = floatFormat(48000, 2);
     Converter converter;
     check(AudioConverterNew(&a, &b, &converter.value), "无法创建重采样器");

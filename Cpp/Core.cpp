@@ -132,23 +132,26 @@ Document Document::crop(Range r) const {
         }
     return d;
 }
-float gainMultiplier(Frame frame, Range range, double db, double rate) {
+float gainMultiplier(Frame frame, Range range, double db, double rate, double fadeMS) {
     if (frame < range.begin || frame >= range.end)
         return 1;
-    Frame edge = std::min(std::max<Frame>(1, llround(rate * .015)),
+    if (fadeMS == 0)
+        return float(pow(10, db / 20));
+    Frame edge = std::min(std::max<Frame>(1, llround(rate * fadeMS / 1000)),
                           std::max<Frame>(1, (range.size() - 1) / 2));
     double t = std::min(1., double(std::min(frame - range.begin, range.end - 1 - frame)) / edge);
     return float(1 + (pow(10, db / 20) - 1) * (.5 - .5 * cos(pi * t)));
 }
-Document gain(const Document &d, Range r, double db) {
+Document gain(const Document &d, Range r, double db, double fadeMS) {
     d.check(r);
-    if (r.empty() || !std::isfinite(db) || db < -60 || db > 24)
+    if (r.empty() || !std::isfinite(db) || db < -60 || db > 24 || !std::isfinite(fadeMS) ||
+        fadeMS < 0 || fadeMS > 5000)
         throw std::runtime_error("选区音量参数无效。");
     if (db == 0)
         return d;
     auto v = d.samples(r);
     for (Frame i = 0; i < r.size(); ++i) {
-        float g = gainMultiplier(r.begin + i, r, db, d.rate);
+        float g = gainMultiplier(r.begin + i, r, db, d.rate, fadeMS);
         for (int c = 0; c < d.channels; ++c)
             v[size_t(i) * d.channels + c] *= g;
     }
@@ -328,7 +331,7 @@ void Editor::redo() {
 void Editor::flushGain() {
     if (pendingDB) {
         auto db = pendingDB;
-        auto next = gain(state.audio, state.selection, db);
+        auto next = gain(state.audio, state.selection, db, gainFadeMS);
         pendingDB = 0;
         commit(next, state.selection, "选区音量与边界衔接");
     }

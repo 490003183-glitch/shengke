@@ -98,8 +98,8 @@ struct Document {
     Document crop(Range r) const;
 };
 enum class Effect { Gain, FadeIn, FadeOut, Normalize, Silence, Reverse, Invert };
-float gainMultiplier(Frame frame, Range range, double db, double rate);
-Document gain(const Document &, Range, double db);
+float gainMultiplier(Frame frame, Range range, double db, double rate, double fadeMS = 15);
+Document gain(const Document &, Range, double db, double fadeMS = 15);
 Document effect(const Document &, Range, Effect, double parameter = 0);
 struct Deletion {
     Document audio;
@@ -124,6 +124,7 @@ class Editor {
     State state;
     Document clipboard;
     uint64_t saved = 0;
+    double gainFadeMS = 15;
     double pendingDB = 0, viewStart = 0, viewLength = 1, scale = 1;
     bool hasClipboard = false;
     bool dirty() const {

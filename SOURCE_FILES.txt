@@ -3,11 +3,15 @@
 CONTRIBUTING.md
 Cpp/.clang-format
 Cpp/App.mm
+Cpp/AudioDevices.cpp
+Cpp/AudioDevices.hpp
 Cpp/AudioFile.cpp
 Cpp/AudioFile.hpp
+Cpp/AudioSettings.inc
 Cpp/Checks.cpp
 Cpp/Core.cpp
 Cpp/Core.hpp
+Cpp/DeviceGainChecks.inc
 Cpp/Icon.mm
 Cpp/KeyAnalysis.cpp
 Cpp/KeyAnalysis.hpp

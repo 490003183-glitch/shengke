@@ -1,3 +1,4 @@
+#include "AudioDevices.hpp"
 #include "AudioFile.hpp"
 #include "Core.hpp"
 #include "KeyAnalysis.hpp"
@@ -81,6 +82,7 @@ struct ParallelPreviewMeter {
 @interface SKKnob : NSView
 @property(weak) SKApp *owner;
 @property CGFloat lastY;
+@property NSTextField *fadeField;
 @end
 @interface SKWave : NSView <NSDraggingDestination, NSDraggingSource>
 @property(weak) SKApp *owner;
@@ -145,7 +147,7 @@ struct ParallelPreviewMeter {
   @public
     Document audio;
     Range range;
-    double gainDB;
+    double gainDB, gainFadeMS;
 }
 @property NSString *filename;
 @property(weak) SKApp *owner;
@@ -154,6 +156,11 @@ struct ParallelPreviewMeter {
     : NSObject <NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSTextViewDelegate> {
   @public
     Editor editor;
+    AudioRoute inputRoute, outputRoute;
+    AudioDeviceID activeOutput;
+    int routeCheckTicks;
+    std::shared_ptr<InputRecorder> capture;
+    std::vector<AudioDevice> settingsDevices;
     std::optional<Source> source;
     std::unique_ptr<Notes> notesStore;
     Document playback;
@@ -215,7 +222,11 @@ struct ParallelPreviewMeter {
 @property NSTextField *notesStatus;
 @property AVAudioEngine *engine;
 @property AVAudioPlayerNode *player;
-@property AVAudioRecorder *recorder;
+@property NSPanel *settingsPanel;
+@property NSPopUpButton *inputDevice, *outputDevice, *inputMode, *outputMode;
+@property NSPopUpButton *inputLeft, *inputRight, *outputLeft, *outputRight;
+@property NSTextField *settingsStatus;
+@property BOOL restoreKeyPanelAfterSettings, requestingRecordingPermission;
 @property NSURL *recordingURL;
 @property NSTimer *timer;
 @property NSString *fileName;
@@ -263,6 +274,19 @@ struct ParallelPreviewMeter {
 - (void)acceptDrop:(NSURL *)url;
 - (void)perform:(NSString *)text task:(std::function<void()>)task completion:(void (^)(void))done;
 - (void)editWith:(std::function<void(Editor &)>)action;
+@end
+
+@interface SKApp (Settings)
+- (void)showAudioSettings;
+- (void)settingsChanged:(id)sender;
+- (void)reloadDevices:(id)sender;
+- (void)applyAudioSettings:(id)sender;
+- (void)cancelAudioSettings:(id)sender;
+- (void)loadPreferences;
+- (void)savePreferences;
+- (NSURL *)preferencesURL;
+- (void)gainFadeChanged:(id)sender;
+- (void)configureOutput:(const AudioRoute &)route;
 @end
 
 @interface SKApp (Parallel)
@@ -370,6 +394,20 @@ struct ParallelPreviewMeter {
 }
 @end
 @implementation SKKnob
+- (instancetype)initWithFrame:(NSRect)frame {
+    if (self = [super initWithFrame:frame]) {
+        self.fadeField = [[NSTextField alloc] initWithFrame:NSMakeRect(158, 9, 64, 23)];
+        self.fadeField.font = [NSFont monospacedDigitSystemFontOfSize:12
+                                                               weight:NSFontWeightRegular];
+        self.fadeField.alignment = NSTextAlignmentRight;
+        self.fadeField.stringValue = @"15";
+        self.fadeField.toolTip =
+            @"两侧增益过渡时长，0–5000 ms；短选区自动限制为半段。0 表示关闭平滑。";
+        [self.fadeField setAccessibilityLabel:@"选区音量过渡时长，毫秒"];
+        [self addSubview:self.fadeField];
+    }
+    return self;
+}
 - (BOOL)isFlipped {
     return YES;
 }
@@ -389,6 +427,8 @@ struct ParallelPreviewMeter {
     double angle =
         (-90 + std::clamp(a.pendingDB / 24 * 135, -135., 135.)) * 3.141592653589793 / 180;
     line(NSMakePoint(22, 20), NSMakePoint(22 + 9 * cos(angle), 20 + 9 * sin(angle)), mint(), 2);
+    label(@"过渡", NSMakePoint(125, 12), 11, NSColor.secondaryLabelColor);
+    label(@"ms", NSMakePoint(228, 12), 11, NSColor.secondaryLabelColor);
     label([NSString stringWithFormat:@"%+.1f dB", a.pendingDB], NSMakePoint(42, 12), 12,
           NSColor.whiteColor, YES);
 }
@@ -414,9 +454,12 @@ struct ParallelPreviewMeter {
     double step = e.hasPreciseScrollingDeltas ? .05 : .5;
     if (e.modifierFlags & NSEventModifierFlagShift)
         step *= .2;
-    self.owner->editor.adjustGain((e.hasPreciseScrollingDeltas ? e.scrollingDeltaY
-                                   : e.scrollingDeltaY > 0     ? 1
-                                   : e.scrollingDeltaY < 0     ? -1
+    double axis = e.scrollingDeltaY;
+    if ((e.modifierFlags & NSEventModifierFlagShift) && axis == 0)
+        axis = e.scrollingDeltaX;
+    self.owner->editor.adjustGain((e.hasPreciseScrollingDeltas ? axis
+                                   : axis > 0                  ? 1
+                                   : axis < 0                  ? -1
                                                                : 0) *
                                   step);
     [self.owner refresh];
@@ -474,13 +517,19 @@ struct ParallelPreviewMeter {
     double left = std::max(48., [self xAt:a.state.selection.begin]),
            right = std::min(self.bounds.size.width - 12, [self xAt:a.state.selection.end]);
     self.knob.owner = self.owner;
+    self.knob.fadeField.delegate = (id<NSTextFieldDelegate>)self.owner;
+    self.knob.fadeField.target = self.owner;
+    self.knob.fadeField.action = @selector(gainFadeChanged:);
+    self.knob.fadeField.enabled = [self.owner canEdit];
+    if (!self.knob.fadeField.currentEditor)
+        self.knob.fadeField.stringValue = [NSString stringWithFormat:@"%g", a.gainFadeMS];
     [self.knob setAccessibilityRole:NSAccessibilitySliderRole];
     [self.knob setAccessibilityLabel:@"选区音量"];
     [self.knob setAccessibilityValue:[NSString stringWithFormat:@"%+.1f dB", a.pendingDB]];
     self.knob.hidden = self.overview || a.state.selection.empty() || right <= left;
     self.knob.frame = NSMakeRect(
-        std::clamp((left + right) / 2 - 60, 48., std::max(48., self.bounds.size.width - 136)), 36,
-        120, 40);
+        std::clamp((left + right) / 2 - 128, 48., std::max(48., self.bounds.size.width - 272)), 36,
+        256, 40);
     self.knob.needsDisplay = YES;
 }
 - (void)drawRect:(NSRect)dirty {
@@ -581,8 +630,9 @@ struct ParallelPreviewMeter {
                   last = std::min(d.frames(), Frame(ceil([self start] + [self length])) + 2);
             auto data = d.samples({first, last});
             for (Frame f = first; f < last; ++f) {
-                float value = data[size_t(f - first) * d.channels + c] *
-                              gainMultiplier(f, a.state.selection, a.pendingDB, d.rate);
+                float value =
+                    data[size_t(f - first) * d.channels + c] *
+                    gainMultiplier(f, a.state.selection, a.pendingDB, d.rate, a.gainFadeMS);
                 NSPoint p = NSMakePoint([self xAt:f], center - value * amp);
                 if (f == first)
                     [path moveToPoint:p];
@@ -606,8 +656,8 @@ struct ParallelPreviewMeter {
                 auto peak = d.peak({first, last}, c);
                 if (self.overview && d.channels == 2)
                     peak.add(d.peak({first, last}, 1));
-                float gain =
-                    gainMultiplier((first + last) / 2, a.state.selection, a.pendingDB, d.rate);
+                float gain = gainMultiplier((first + last) / 2, a.state.selection, a.pendingDB,
+                                            d.rate, a.gainFadeMS);
                 double hi = std::clamp(center - peak.high * gain * amp, y + 4, y + height - 4),
                        lo = std::clamp(center - peak.low * gain * amp, y + 4, y + height - 4);
                 [path moveToPoint:NSMakePoint(left + pixel + .5, hi)];
@@ -740,6 +790,7 @@ struct ParallelPreviewMeter {
         delegate->audio = a.state.audio;
         delegate->range = a.state.selection;
         delegate->gainDB = a.pendingDB;
+        delegate->gainFadeMS = a.gainFadeMS;
         delegate.owner = self.owner;
         NSString *base = self.owner.fileName.stringByDeletingPathExtension;
         delegate.filename = [NSString
@@ -864,7 +915,7 @@ struct ParallelPreviewMeter {
     });
     NSError *error = nil;
     try {
-        auto clip = exportClip(audio, range, gainDB);
+        auto clip = exportClip(audio, range, gainDB, gainFadeMS);
         writeAudio(clip, str(url.path), Encoding::pcm(48000, 2), nullptr, true);
     } catch (const std::exception &e) {
         error = [NSError errorWithDomain:@"Shengke"
@@ -884,6 +935,7 @@ static NSComboBox *keyPicker(NSRect);
 // The panel view is shared by the modeless Key inspector; include order is intentional.
 // clang-format off
 #include "TransposePanel.inc"
+#include "AudioSettings.inc"
 #include "ParallelPanel.inc"
 #include "KeyTools.inc"
 #include "Plugins.inc"
@@ -965,6 +1017,7 @@ static NSComboBox *keyPicker(NSRect);
     self.player = [AVAudioPlayerNode new];
     [self.engine attachNode:self.player];
     [self buildMenu];
+    [self loadPreferences];
     try {
         std::filesystem::path path;
         if (self.renderPath)
@@ -972,7 +1025,7 @@ static NSComboBox *keyPicker(NSRect);
         else
             path = std::filesystem::path(str(NSHomeDirectory())) /
                    "Library/Application Support/WaveStudio/使用建议.md";
-        notesStore = std::make_unique<Notes>(path, "0.9.0-cpp");
+        notesStore = std::make_unique<Notes>(path, "0.10.0-cpp");
     } catch (const std::exception &e) {
         self.status = ns(e.what());
     }
@@ -1091,7 +1144,10 @@ static NSComboBox *keyPicker(NSRect);
     if (!editor.pendingDB || self.busy)
         return;
     try {
+        bool updatePlayback = !self.previewing && playback.revision == editor.state.audio.revision;
         editor.flushGain();
+        if (updatePlayback)
+            playback = editor.state.audio;
         self.status = @"选区音量已应用 · 边界平滑衔接";
         [self refresh];
     } catch (const std::exception &e) {
@@ -1413,6 +1469,13 @@ static NSComboBox *keyPicker(NSRect);
                                                        channels:playback.channels];
     [self.engine disconnectNodeOutput:self.player];
     [self.engine connect:self.player to:self.engine.mainMixerNode format:format];
+    try {
+        [self configureOutput:outputRoute];
+    } catch (const std::exception &e) {
+        [self stop];
+        [self error:ns(e.what())];
+        return;
+    }
     NSError *error = nil;
     if (![self.engine startAndReturnError:&error]) {
         [self error:error.localizedDescription];
@@ -1467,10 +1530,10 @@ static NSComboBox *keyPicker(NSRect);
                           ? playRange.begin + (scheduled - playRange.begin + i) % playRange.size()
                           : scheduled + i;
             size_t at = shortLoop ? size_t(f - playRange.begin) : size_t(i);
-            float g =
-                !self.previewing && playback.revision == editor.state.audio.revision
-                    ? gainMultiplier(f, editor.state.selection, editor.pendingDB, playback.rate)
-                    : 1;
+            float g = !self.previewing && playback.revision == editor.state.audio.revision
+                          ? gainMultiplier(f, editor.state.selection, editor.pendingDB,
+                                           playback.rate, editor.gainFadeMS)
+                          : 1;
             for (int c = 0; c < playback.channels; ++c)
                 buffer.floatChannelData[c][i] = values[at * playback.channels + c] * g;
         }
@@ -1500,6 +1563,19 @@ static NSComboBox *keyPicker(NSRect);
 }
 - (void)tick {
     [self updateKeyPanel];
+    if (++routeCheckTicks >= 30) {
+        routeCheckTicks = 0;
+        if (self.playing && (!deviceAvailable(activeOutput) ||
+                             (outputRoute.uid.empty() && defaultDevice(false) != activeOutput))) {
+            [self stop];
+            self.status = @"输出设备已断开或默认设备已改变；请确认设置后重新播放。";
+            [self refresh];
+        }
+        if (self.recording && capture && !deviceAvailable(capture->device())) {
+            [self record];
+            return;
+        }
+    }
     if (self.playing) {
         AVAudioTime *node = self.player.lastRenderTime;
         AVAudioTime *time = node ? [self.player playerTimeForNodeTime:node] : nil;
@@ -1554,7 +1630,8 @@ static NSComboBox *keyPicker(NSRect);
                                     value,
                                     std::abs(values[size_t(f - r.begin) * playback.channels + c] *
                                              gainMultiplier(f, editor.state.selection,
-                                                            editor.pendingDB, playback.rate)));
+                                                            editor.pendingDB, playback.rate,
+                                                            editor.gainFadeMS)));
                         } else {
                             auto p = playback.peak(r, c);
                             value = std::max({value, std::abs(p.low), std::abs(p.high)});
@@ -1567,12 +1644,12 @@ static NSComboBox *keyPicker(NSRect);
             lastMeterElapsed = elapsed;
         }
     } else if (self.recording) {
-        [self.recorder updateMeters];
+        if (capture->error()) {
+            [self record];
+            return;
+        }
         for (int c = 0; c < 2; ++c) {
-            meter[c] =
-                pow(10, [self.recorder
-                            peakPowerForChannel:std::min(c, editor.state.audio.channels - 1)] /
-                            20);
+            meter[c] = c == 1 && capture->channels() == 1 ? meter[0] : capture->peak(c);
             holds[c] = std::max(holds[c], meter[c]);
             clipped[c] |= meter[c] >= 1;
         }
@@ -1582,22 +1659,33 @@ static NSComboBox *keyPicker(NSRect);
 }
 - (void)record {
     if (self.recording) {
-        [self.recorder stop];
         self.recording = NO;
-        self.recorder = nil;
+        auto recorder = std::move(capture);
         NSURL *url = self.recordingURL;
         self.recordingURL = nil;
         auto next = std::make_shared<Editor>(editor);
+        bool newFile = !source && !editor.state.audio.frames();
         [self perform:@"正在整理录音…"
-            task:[next, url] {
-                auto recorded = readAudio(str(url.path));
-                if (recorded.rate != next->state.audio.rate ||
-                    recorded.channels != next->state.audio.channels)
-                    throw std::runtime_error("录音采样率或声道不匹配，原始录音保留在 " +
+            task:[next, url, recorder, newFile] {
+                try {
+                    recorder->finish();
+                    auto recorded = readAudio(str(url.path));
+                    if (!recorded.frames())
+                        throw std::runtime_error("没有录到音频。");
+                    if (recorded.rate != next->state.audio.rate)
+                        throw std::runtime_error("录音采样率不匹配。");
+                    if (newFile)
+                        next->commit(recorded, {0, recorded.frames()}, "录音");
+                    else {
+                        recorded = matchRecordingChannels(recorded, next->state.audio.channels);
+                        auto r = next->state.selection;
+                        next->commit(next->state.audio.replace(r, recorded.pieces),
+                                     {r.begin, r.begin + recorded.frames()}, "录音");
+                    }
+                } catch (const std::exception &e) {
+                    throw std::runtime_error(std::string(e.what()) + "\n原始录音保留在 " +
                                              str(url.path));
-                auto r = next->state.selection;
-                next->commit(next->state.audio.replace(r, recorded.pieces),
-                             {r.begin, r.begin + recorded.frames()}, "录音");
+                }
             }
             completion:^{
                 self->editor = std::move(*next);
@@ -1607,8 +1695,27 @@ static NSComboBox *keyPicker(NSRect);
             }];
         return;
     }
-    if (![self canEdit])
+    if (![self canEdit] || self.requestingRecordingPermission)
         return;
+    auto permission = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    if (permission == AVAuthorizationStatusNotDetermined) {
+        self.requestingRecordingPermission = YES;
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
+                                 completionHandler:^(BOOL granted) {
+                                     dispatch_async(dispatch_get_main_queue(), ^{
+                                         self.requestingRecordingPermission = NO;
+                                         self.status = granted
+                                                           ? @"麦克风权限已允许，请再点录音开始。"
+                                                           : @"麦克风权限未允许。";
+                                         [self refresh];
+                                     });
+                                 }];
+        return;
+    }
+    if (permission != AVAuthorizationStatusAuthorized) {
+        [self error:@"请在 macOS 系统设置 → 隐私与安全性 → 麦克风中允许声刻录音。"];
+        return;
+    }
     [self flushGain];
     [self stop];
     self.recordingURL =
@@ -1616,21 +1723,15 @@ static NSComboBox *keyPicker(NSRect);
                                    stringByAppendingPathComponent:
                                        [NSString stringWithFormat:@"Shengke-recording-%@.wav",
                                                                   NSUUID.UUID.UUIDString]]];
-    NSDictionary *settings = @{
-        AVFormatIDKey : @(kAudioFormatLinearPCM),
-        AVSampleRateKey : @(editor.state.audio.rate),
-        AVNumberOfChannelsKey : @(editor.state.audio.channels),
-        AVLinearPCMBitDepthKey : @32,
-        AVLinearPCMIsFloatKey : @YES,
-        AVLinearPCMIsBigEndianKey : @NO
-    };
-    NSError *error = nil;
-    self.recorder = [[AVAudioRecorder alloc] initWithURL:self.recordingURL
-                                                settings:settings
-                                                   error:&error];
-    self.recorder.meteringEnabled = YES;
-    if (!self.recorder || ![self.recorder record]) {
-        [self error:error.localizedDescription ?: @"无法录音，请检查麦克风权限和输入设备。"];
+    try {
+        capture = std::make_shared<InputRecorder>(
+            str(self.recordingURL.path), editor.state.audio.rate, resolveRoute(inputRoute, true));
+        capture->start();
+    } catch (const std::exception &e) {
+        capture.reset();
+        [[NSFileManager defaultManager] removeItemAtURL:self.recordingURL error:nil];
+        self.recordingURL = nil;
+        [self error:ns(e.what())];
         return;
     }
     self.recording = YES;
@@ -1721,7 +1822,7 @@ static NSComboBox *keyPicker(NSRect);
         v.layer.borderColor = color(1, 1, 1, .18).CGColor;
         v.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         self.notesOverlay = v;
-        NSTextField *title = field(@"使用建议 · v0.9.0", 17);
+        NSTextField *title = field(@"使用建议 · v0.10.0", 17);
         title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         title.frame = NSMakeRect(16, 412, 578, 24);
         [v addSubview:title];
@@ -1753,7 +1854,7 @@ static NSComboBox *keyPicker(NSRect);
         [self.notesText setAccessibilityLabel:@"使用建议正文"];
         scroll.documentView = self.notesText;
         [v addSubview:scroll];
-        self.notesStatus = field(@"已保存 · v0.9.0", 11);
+        self.notesStatus = field(@"已保存 · v0.10.0", 11);
         self.notesStatus.textColor = NSColor.secondaryLabelColor;
         self.notesStatus.frame = NSMakeRect(16, 16, 470, 20);
         [v addSubview:self.notesStatus];
@@ -1826,7 +1927,7 @@ static NSComboBox *keyPicker(NSRect);
     if (tag == 1) {
         [NSApp orderFrontStandardAboutPanelWithOptions:@{
             NSAboutPanelOptionApplicationName : @"声刻 C++",
-            NSAboutPanelOptionApplicationVersion : @"0.9.0 开发预览"
+            NSAboutPanelOptionApplicationVersion : @"0.10.0 开发预览"
         }];
         return;
     }
@@ -2007,6 +2108,9 @@ static NSComboBox *keyPicker(NSRect);
                 e.apply(tag == 43 ? Effect::Silence : tag == 44 ? Effect::Reverse : Effect::Invert);
             }];
             return;
+        case 62:
+            [self showAudioSettings];
+            return;
         case 46:
             [self showTranspose];
             return;
@@ -2109,7 +2213,8 @@ static NSComboBox *keyPicker(NSRect);
             a.informativeText =
                 @"空格播放/停止；P "
                 @"或逗号暂停；Shift＋空格从光标播放到末尾。\n滚轮围绕指针缩放，Shift＋滚轮平移。\n"
-                @"选区上方旋钮调音量，点击别处提交。\n选区拖出 WAV 48k/24-bit/立体声，首尾 15 ms "
+                @"选区上方旋钮调音量，旁边输入过渡毫秒数，点击别处提交。\n设置菜单可选声卡和 "
+                @"I/O。\n选区拖出 WAV 48k/24-bit/立体声，首尾 15 ms "
                 @"淡化。\nDelete 删除自动衔接，删开头自动淡入。\n⌘S 覆盖；⇧⌘S 可选格式副本。\nM "
                 @"添加标记；D/G 淡入淡出；R/T 缩放；Q/W "
                 @"显示选区两端，E 恢复上一视图。\n工具 → "
@@ -2341,6 +2446,7 @@ static NSComboBox *keyPicker(NSRect);
     [tools addItem:[self item:@"识别调性（Key）…" key:@"" tag:47]];
     [tools addItem:[self item:@"执行转调…" key:@"" tag:46]];
     [tools addItem:[self item:@"分路处理…" key:@"" tag:48]];
+    [menu(@"设置") addItem:[self item:@"音频设备与 I/O…" key:@"," tag:62]];
     self.pluginsMenu = menu(@"插件");
     [self refreshPlugins:nil];
     NSMenu *workflows = menu(@"工作流");

@@ -26,5 +26,5 @@ Document readAudio(const std::filesystem::path &);
 void writeAudio(const Document &, const std::filesystem::path &, const Encoding &,
                 const Source *overwrite = nullptr, bool exclusive = false);
 std::vector<Encoding> copyFormats(const Document &);
-Document exportClip(const Document &, Range, double pendingDB = 0);
+Document exportClip(const Document &, Range, double pendingDB = 0, double gainFadeMS = 15);
 } // namespace sk

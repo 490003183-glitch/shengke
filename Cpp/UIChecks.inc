@@ -619,6 +619,134 @@
         check(!self.parallelPanel && !self.panelOpen &&
                   editor.state.audio.revision == parallelOriginal,
               "cancel in-flight parallel processing never commits later");
+        // Native controls, persistent preferences, and actual HAL property readback.
+        [self select:{48000, 240000}];
+        auto originalGainAudio = editor.state.audio;
+        auto *fade = self.root.wave.knob.fadeField;
+        check(!self.root.wave.knob.hidden && NSContainsRect(self.root.wave.knob.bounds, fade.frame),
+              "transition field is visible beside selection gain dial");
+        auto clickView = [&](NSView *view, NSPoint point) {
+            NSPoint location = [view convertPoint:point toView:nil];
+            for (NSEventType type : {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp}) {
+                auto *event = [NSEvent mouseEventWithType:type
+                                                 location:location
+                                            modifierFlags:0
+                                                timestamp:NSProcessInfo.processInfo.systemUptime
+                                             windowNumber:self.window.windowNumber
+                                                  context:nil
+                                              eventNumber:1
+                                               clickCount:1
+                                                 pressure:1];
+                [NSApp postEvent:event atStart:NO];
+            }
+            spin(.08);
+        };
+        editor.adjustGain(-6);
+        clickView(fade, NSMakePoint(20, 12));
+        [fade selectText:nil];
+        fade.currentEditor.string = @"125";
+        [NSNotificationCenter.defaultCenter postNotificationName:NSControlTextDidChangeNotification
+                                                          object:fade];
+        check(editor.gainFadeMS == 125 && editor.pendingDB == -6 &&
+                  editor.state.audio.revision == originalGainAudio.revision,
+              "editing transition duration keeps gain pending");
+        fade.currentEditor.string = @"oops";
+        [self gainFadeChanged:fade];
+        check(editor.gainFadeMS == 125, "invalid duration retains last valid value");
+        fade.currentEditor.string = @"125";
+        [self.window makeFirstResponder:self.root.wave];
+        CGEventRef gainWheel = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitLine, 1, 1);
+        CGEventSetFlags(gainWheel, kCGEventFlagMaskShift);
+        [self.root.wave.knob scrollWheel:[NSEvent eventWithCGEvent:gainWheel]];
+        CFRelease(gainWheel);
+        check(std::abs(editor.pendingDB + 5.9) < 1e-9,
+              "selection gain Shift wheel fine adjustment works");
+        auto expectedGain = gain(originalGainAudio, editor.state.selection, editor.pendingDB, 125);
+        [self command:@30];
+        spin(.1);
+        clickView(self.root, NSMakePoint(10, 10));
+        check(editor.pendingDB == 0 && playback.revision == editor.state.audio.revision &&
+                  self.playing,
+              "gain commit while playing updates playback document");
+        [self stop];
+        check(editor.state.audio.samples({0, editor.state.audio.frames()}) ==
+                  expectedGain.samples({0, expectedGain.frames()}),
+              "UI commits gain using the displayed transition duration");
+        [self command:@20];
+        check(editor.state.audio.revision == originalGainAudio.revision,
+              "custom duration gain is one undo");
+        [self refresh];
+        snapshot(@"gain-transition.png");
+        auto oldInput = inputRoute, oldOutput = outputRoute;
+        auto systemInput = defaultDevice(true), systemOutput = defaultDevice(false);
+        NSMenuItem *settingsItem = [[NSApp.mainMenu itemWithTitle:@"设置"].submenu itemWithTag:62];
+        check(settingsItem && [self validateMenuItem:settingsItem],
+              "Settings menu exposes audio device and IO entry");
+        [self command:@62];
+        check(self.settingsPanel.visible && self.panelOpen, "audio IO sheet opens");
+        snapshotPanel(self.settingsPanel, @"audio-settings.png");
+        [self.outputMode selectItemAtIndex:1];
+        [self settingsChanged:self.outputMode];
+        check(!self.outputRight.enabled, "mono mode disables right output mapping");
+        [self cancelAudioSettings:nil];
+        check(outputRoute.channels == oldOutput.channels && !self.panelOpen,
+              "settings cancel leaves applied route unchanged");
+        [self command:@62];
+        // Apply an explicit stable UID with swapped physical L/R when available.
+        auto hardware = resolveRoute(oldOutput, false).device;
+        NSInteger deviceIndex = -1;
+        for (NSInteger i = 0; i < self.outputDevice.numberOfItems; ++i)
+            if ([self.outputDevice.itemArray[i].representedObject isEqual:ns(hardware.uid)])
+                deviceIndex = i;
+        check(deviceIndex >= 0, "current hardware appears in device list");
+        [self.outputDevice selectItemAtIndex:deviceIndex];
+        [self settingsChanged:self.outputDevice];
+        [self.outputMode selectItemAtIndex:hardware.outputs >= 2 ? 2 : 1];
+        [self settingsChanged:self.outputMode];
+        if (hardware.outputs >= 2) {
+            [self.outputLeft selectItemAtIndex:1];
+            [self.outputRight selectItemAtIndex:1];
+            [self applyAudioSettings:nil];
+            check(self.settingsPanel != nil && outputRoute.uid == oldOutput.uid,
+                  "duplicate stereo channels reject apply without changing preference");
+            [self.outputRight selectItemAtIndex:0];
+        }
+        [self applyAudioSettings:nil];
+        check(!self.settingsPanel && outputRoute.uid == hardware.uid,
+              "valid device and channels apply and persist");
+        AudioRoute appliedOutput = outputRoute;
+        editor.gainFadeMS = 15;
+        inputRoute = {};
+        outputRoute = {};
+        [self loadPreferences];
+        check(editor.gainFadeMS == 125 && outputRoute.uid == appliedOutput.uid &&
+                  outputRoute.left == appliedOutput.left &&
+                  outputRoute.right == appliedOutput.right,
+              "reloading preferences restores gain duration and stable device channel routing");
+        [self command:@30];
+        spin(.15);
+        AudioUnit outputUnit = self.engine.outputNode.audioUnit;
+        AudioDeviceID actualDevice = 0;
+        UInt32 deviceSize = sizeof(actualDevice);
+        audioCheck(AudioUnitGetProperty(outputUnit, kAudioOutputUnitProperty_CurrentDevice,
+                                        kAudioUnitScope_Global, 0, &actualDevice, &deviceSize),
+                   "read output device");
+        auto expectedMap = resolveRoute(outputRoute, false).map;
+        std::vector<SInt32> actualMap(expectedMap.size());
+        UInt32 mapSize = UInt32(actualMap.size() * sizeof(SInt32));
+        audioCheck(AudioUnitGetProperty(outputUnit, kAudioOutputUnitProperty_ChannelMap,
+                                        kAudioUnitScope_Output, 0, actualMap.data(), &mapSize),
+                   "read output channel map");
+        check(self.playing && actualDevice == hardware.id && actualMap == expectedMap,
+              "running output unit uses selected device and physical channel map");
+        [self stop];
+        check(defaultDevice(true) == systemInput && defaultDevice(false) == systemOutput,
+              "per-app routing never changes macOS default devices");
+        inputRoute = oldInput;
+        outputRoute = oldOutput;
+        editor.gainFadeMS = 15;
+        [self savePreferences];
+        [self configureOutput:outputRoute];
         editor.load(Document());
         check(![self validateMenuItem:parallelItem], "empty document disables parallel processing");
         check(![self validateMenuItem:pitchItem], "empty document disables transpose");

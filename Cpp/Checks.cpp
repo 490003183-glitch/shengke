@@ -1,3 +1,4 @@
+#include "AudioDevices.hpp"
 #include "AudioFile.hpp"
 #include "Core.hpp"
 #include "KeyAnalysis.hpp"
@@ -260,6 +261,7 @@ int main() {
             power += x * x;
         expect(sqrt(power / out.size()) < .005, "resampling rejects alias frequency");
     });
+#include "DeviceGainChecks.inc"
 #include "KeyChecks.inc"
 #include "ParallelChecks.inc"
 #include "PitchChecks.inc"
