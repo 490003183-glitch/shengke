@@ -4,6 +4,7 @@
 #include <array>
 #include <cctype>
 #include <limits>
+#include <sstream>
 
 namespace sk {
 static std::atomic<uint64_t> nextKeyID{1};
@@ -52,6 +53,115 @@ int keyShift(MusicalKey source, MusicalKey target) {
     int n = (target.tonic - source.tonic + 12) % 12;
     return n > 6 ? n - 12 : n;
 }
+KeyTarget parseKeyTarget(const std::string &text) {
+    std::string s;
+    for (unsigned char ch : text)
+        if (!std::isspace(ch))
+            s += char(std::tolower(ch));
+    if (s.rfind("1=", 0) == 0) {
+        std::string note = s.substr(2);
+        if ((note.size() != 1 && note.size() != 2) || note[0] < 'a' || note[0] > 'g' ||
+            (note.size() == 2 && note[1] != '#' && note[1] != 'b'))
+            throw std::runtime_error("调号请输入 1=C、1=F# 或 1=Bb。");
+        return {parseKey(note + " major").tonic, 0};
+    }
+    size_t n = 0;
+    double value;
+    try {
+        value = std::stod(s, &n);
+    } catch (...) {
+        throw std::runtime_error("请输入半音数（如 +2、-3）或调号（如 1=F）。");
+    }
+    if (n != s.size() || !std::isfinite(value) || std::abs(value) > 24)
+        throw std::runtime_error("半音数须在 -24 到 +24 之间。");
+    return {-1, value};
+}
+std::string keyTargetText(KeyTarget target) {
+    if (target.numberedTonic >= 0 && target.numberedTonic < 12)
+        return numberedKey({target.numberedTonic, false});
+    std::ostringstream out;
+    if (target.semitones >= 0)
+        out << '+';
+    out << target.semitones;
+    return out.str();
+}
+double targetShift(MusicalKey source, KeyTarget target) {
+    if (target.numberedTonic < 0) {
+        if (!std::isfinite(target.semitones) || std::abs(target.semitones) > 24)
+            throw std::runtime_error("半音数须在 -24 到 +24 之间。");
+        return target.semitones;
+    }
+    if (!source.known() || target.numberedTonic > 11)
+        throw std::runtime_error("请先确认此区间的 Key，或直接输入升降半音数。");
+    return keyShift({(source.tonic + (source.minor ? 3 : 0)) % 12, false},
+                    {target.numberedTonic, false});
+}
+void setKeyTarget(Document &d, uint64_t id, KeyTarget target) {
+    for (auto &r : d.keys.regions)
+        if (r.id == id) {
+            targetShift(r.key, target);
+            r.target = target;
+            return;
+        }
+    throw std::runtime_error("该调性区间已变化，请重新选择。");
+}
+static std::vector<Range> subtractRanges(Range range, const std::vector<Range> &excluded) {
+    std::vector<Range> out{range};
+    for (auto gap : excluded) {
+        std::vector<Range> next;
+        for (auto r : out) {
+            if (gap.end <= r.begin || gap.begin >= r.end)
+                next.push_back(r);
+            else {
+                if (r.begin < gap.begin)
+                    next.push_back({r.begin, gap.begin});
+                if (r.end > gap.end)
+                    next.push_back({gap.end, r.end});
+            }
+        }
+        out = std::move(next);
+    }
+    out.erase(std::remove_if(out.begin(), out.end(), [](auto r) { return r.end <= r.begin; }),
+              out.end());
+    return out;
+}
+static void excludeRegions(KeyMap &map) {
+    std::vector<KeyRegion> regions;
+    for (auto r : map.regions) {
+        auto parts = subtractRanges(r.range, map.excluded);
+        bool first = true;
+        for (auto part : parts) {
+            auto split = r;
+            split.range = part;
+            if (!first)
+                split.id = 0;
+            regions.push_back(split);
+            first = false;
+        }
+    }
+    map.regions = std::move(regions);
+}
+static void mergeKeyExclusions(Document &d) {
+    std::sort(d.keys.excluded.begin(), d.keys.excluded.end(),
+              [](auto a, auto b) { return a.begin < b.begin; });
+    std::vector<Range> merged;
+    for (auto r : d.keys.excluded) {
+        if (!merged.empty() && merged.back().end >= r.begin)
+            merged.back().end = std::max(merged.back().end, r.end);
+        else
+            merged.push_back(r);
+    }
+    d.keys.excluded = std::move(merged);
+}
+void deleteKeyRegion(Document &d, uint64_t id) {
+    auto &regions = d.keys.regions;
+    auto it = std::find_if(regions.begin(), regions.end(), [id](auto &r) { return r.id == id; });
+    if (it == regions.end())
+        throw std::runtime_error("该调性区间已变化，请重新选择。");
+    d.keys.excluded.push_back(it->range);
+    regions.erase(it);
+    mergeKeyExclusions(d);
+}
 void validateKeyParameters(KeyParameters p) {
     if (!std::isfinite(p.windowSeconds) || p.windowSeconds < 1 || p.windowSeconds > 60 ||
         !std::isfinite(p.minimumSeconds) || p.minimumSeconds < .5 || p.minimumSeconds > 120)
@@ -62,7 +172,8 @@ static void compact(KeyMap &map) {
     for (auto r : map.regions) {
         if (r.range.empty())
             continue;
-        if (!out.empty() && !r.confirmed && !out.back().confirmed && r.key == out.back().key &&
+        if (!out.empty() && !r.target && !out.back().target && !r.confirmed &&
+            !out.back().confirmed && r.key == out.back().key &&
             out.back().range.end == r.range.begin) {
             auto &prev = out.back();
             prev.confidence =
@@ -182,7 +293,7 @@ KeyMap analyseKeys(const Document &d, KeyParameters parameters,
 }
 KeyMap preserveConfirmed(KeyMap automatic, const KeyMap &current, Frame frames) {
     for (auto fixed : current.regions)
-        if (fixed.confirmed) {
+        if (fixed.confirmed || fixed.target) {
             fixed.range.begin = std::clamp<Frame>(fixed.range.begin, 0, frames);
             fixed.range.end = std::clamp<Frame>(fixed.range.end, fixed.range.begin, frames);
             if (fixed.range.empty())
@@ -211,6 +322,8 @@ KeyMap preserveConfirmed(KeyMap automatic, const KeyMap &current, Frame frames) 
                       [](auto &a, auto &b) { return a.range.begin < b.range.begin; });
             automatic.regions = std::move(next);
         }
+    automatic.excluded = current.excluded;
+    excludeRegions(automatic);
     compact(automatic);
     return automatic;
 }
@@ -219,6 +332,13 @@ KeyMap replaceKeyRange(const KeyMap &map, Range removed, Frame inserted) {
     out.regions.clear();
     out.stale = map.analysed;
     Frame delta = inserted - removed.size();
+    out.excluded.clear();
+    for (auto gap : map.excluded) {
+        if (gap.begin < removed.begin)
+            out.excluded.push_back({gap.begin, std::min(gap.end, removed.begin)});
+        if (gap.end > removed.end)
+            out.excluded.push_back({std::max(gap.begin, removed.end) + delta, gap.end + delta});
+    }
     for (auto r : map.regions) {
         if (r.range.end <= removed.begin)
             out.regions.push_back(r);
@@ -251,6 +371,13 @@ KeyMap replaceKeyRange(const KeyMap &map, Range removed, Frame inserted) {
 KeyMap cropKeyMap(const KeyMap &map, Range crop) {
     KeyMap out = map;
     out.regions.clear();
+    out.excluded.clear();
+    for (auto gap : map.excluded) {
+        Range r{std::max(gap.begin, crop.begin) - crop.begin,
+                std::min(gap.end, crop.end) - crop.begin};
+        if (r.end > r.begin)
+            out.excluded.push_back(r);
+    }
     for (auto r : map.regions) {
         r.range = {std::max(r.range.begin, crop.begin) - crop.begin,
                    std::min(r.range.end, crop.end) - crop.begin};
@@ -258,6 +385,30 @@ KeyMap cropKeyMap(const KeyMap &map, Range crop) {
             out.regions.push_back(r);
     }
     return out;
+}
+uint64_t createKeyRegion(Document &d, MusicalKey key, Range range) {
+    d.check(range);
+    if (range.empty() || !key.known())
+        throw std::runtime_error("请输入当前调号，并指定非空区间。");
+    for (const auto &r : d.keys.regions)
+        if (r.range.begin < range.end && r.range.end > range.begin)
+            throw std::runtime_error("新建范围与已有 Key 块重叠，请调整起止时间。");
+    uint64_t id;
+    do {
+        id = nextKeyID++;
+    } while (std::any_of(d.keys.regions.begin(), d.keys.regions.end(),
+                         [id](const auto &r) { return r.id == id; }));
+    d.keys.regions.push_back({range, key, 1, true, id, {}});
+    std::sort(d.keys.regions.begin(), d.keys.regions.end(),
+              [](const auto &a, const auto &b) { return a.range.begin < b.range.begin; });
+    std::vector<Range> remaining;
+    for (auto gap : d.keys.excluded) {
+        auto parts = subtractRanges(gap, {range});
+        remaining.insert(remaining.end(), parts.begin(), parts.end());
+    }
+    d.keys.excluded = std::move(remaining);
+    d.keys.analysed = true;
+    return id;
 }
 void confirmKeyRegion(Document &d, uint64_t id, MusicalKey key, Range range) {
     d.check(range);
@@ -268,7 +419,13 @@ void confirmKeyRegion(Document &d, uint64_t id, MusicalKey key, Range range) {
     if (it == d.keys.regions.end())
         throw std::runtime_error("该调性区间已变化，请重新选择。");
     KeyMap fixed;
-    fixed.regions.push_back({range, key, 1, true, it->id});
+    fixed.regions.push_back({range, key, 1, true, it->id, it->target});
+    // Explicit numeric extension can also reclaim part of a previously deleted region.
+    for (auto gap : d.keys.excluded) {
+        auto remaining = subtractRanges(gap, {range});
+        fixed.excluded.insert(fixed.excluded.end(), remaining.begin(), remaining.end());
+    }
+    it->target.reset();
     it->confirmed = false; // Moving one's own boundaries may release previously confirmed space.
     d.keys = preserveConfirmed(d.keys, fixed, d.frames());
 }
@@ -289,6 +446,68 @@ bool moveSharedKeyBoundary(Document &d, uint64_t leftID, Frame frame) {
     }
     return false;
 }
+Frame clampKeyBoundary(const Document &d, uint64_t id, Frame frame, bool right) {
+    const auto &regions = d.keys.regions;
+    for (size_t i = 0; i < regions.size(); ++i) {
+        const auto &r = regions[i];
+        if (r.id != id)
+            continue;
+        if (right) {
+            Frame limit = d.frames();
+            if (i + 1 < regions.size()) {
+                const auto &next = regions[i + 1];
+                limit = r.range.end == next.range.begin ? next.range.end - 1 : next.range.begin;
+            }
+            return std::clamp(frame, r.range.begin + 1, limit);
+        }
+        Frame limit = 0;
+        if (i) {
+            const auto &previous = regions[i - 1];
+            limit =
+                previous.range.end == r.range.begin ? previous.range.begin + 1 : previous.range.end;
+        }
+        return std::clamp(frame, limit, r.range.end - 1);
+    }
+    // A background analysis may have replaced an unconfirmed region during a mouse drag.
+    // Keep the event harmless; moveKeyBoundary will then return false for the stale ID.
+    return frame;
+}
+bool moveKeyBoundary(Document &d, uint64_t id, Frame frame, bool right) {
+    frame = clampKeyBoundary(d, id, frame, right);
+    auto &regions = d.keys.regions;
+    for (size_t i = 0; i < regions.size(); ++i) {
+        auto &r = regions[i];
+        if (r.id != id)
+            continue;
+        if (right && i + 1 < regions.size() && r.range.end == regions[i + 1].range.begin)
+            return moveSharedKeyBoundary(d, id, frame);
+        if (!right && i && regions[i - 1].range.end == r.range.begin)
+            return moveSharedKeyBoundary(d, regions[i - 1].id, frame);
+        Frame old = right ? r.range.end : r.range.begin;
+        if (old == frame)
+            return false;
+        if (right)
+            r.range.end = frame;
+        else
+            r.range.begin = frame;
+        r.confirmed = true;
+        // An explicit extension reclaims only the range the user dragged into.
+        // A contraction leaves an intentional gap, preserved on reanalysis.
+        if ((right && frame < old) || (!right && frame > old)) {
+            d.keys.excluded.push_back({std::min(frame, old), std::max(frame, old)});
+            mergeKeyExclusions(d);
+        } else {
+            std::vector<Range> gaps;
+            for (auto gap : d.keys.excluded) {
+                auto remaining = subtractRanges(gap, {r.range});
+                gaps.insert(gaps.end(), remaining.begin(), remaining.end());
+            }
+            d.keys.excluded = std::move(gaps);
+        }
+        return true;
+    }
+    return false;
+}
 MusicalKey dominantKey(const KeyMap &map, Range r) {
     std::array<Frame, 24> lengths{};
     for (auto &s : map.regions)
@@ -302,6 +521,28 @@ MusicalKey dominantKey(const KeyMap &map, Range r) {
 std::vector<PitchOperation> uniformKeyPlan(Range r, MusicalKey source, MusicalKey target) {
     return {{r, double(keyShift(source, target))}};
 }
+std::vector<PitchOperation> allowedPitchPlan(const Document &d,
+                                             const std::vector<PitchOperation> &plan) {
+    std::vector<PitchOperation> out;
+    Frame previous = -1;
+    for (auto op : plan) {
+        d.check(op.range);
+        if (op.range.begin < previous || op.range.empty() || !std::isfinite(op.semitones) ||
+            std::abs(op.semitones) > 24)
+            throw std::runtime_error("转调区间或半音参数无效。");
+        previous = op.range.end;
+        for (auto range : subtractRanges(op.range, d.keys.excluded))
+            out.push_back({range, op.semitones});
+    }
+    return out;
+}
+std::vector<PitchOperation> pendingKeyPlan(const Document &d) {
+    std::vector<PitchOperation> plan;
+    for (auto &r : d.keys.regions)
+        if (r.target)
+            plan.push_back({r.range, targetShift(r.key, *r.target)});
+    return allowedPitchPlan(d, plan);
+}
 std::vector<PitchOperation> normalizeKeyPlan(const Document &d, Range range, MusicalKey target) {
     d.check(range);
     std::vector<PitchOperation> plan;
@@ -310,13 +551,14 @@ std::vector<PitchOperation> normalizeKeyPlan(const Document &d, Range range, Mus
         Range piece{std::max(range.begin, r.range.begin), std::min(range.end, r.range.end)};
         if (piece.end <= piece.begin)
             continue;
-        if (piece.begin != covered || !r.confirmed || !r.key.known())
+        if (!subtractRanges({covered, piece.begin}, d.keys.excluded).empty() || !r.confirmed ||
+            !r.key.known())
             throw std::runtime_error(
                 "请先确认处理范围内每个调性区间，未确定区间不能自动统一转调。");
         plan.push_back({piece, double(keyShift(r.key, target))});
         covered = piece.end;
     }
-    if (covered != range.end || plan.empty())
+    if (!subtractRanges({covered, range.end}, d.keys.excluded).empty() || plan.empty())
         throw std::runtime_error("调性区间未完整覆盖处理范围，请先识别并确认。");
     return plan;
 }
@@ -342,6 +584,7 @@ static KeyMap shiftedKeys(const KeyMap &source, const std::vector<PitchOperation
             auto middle = r;
             middle.range = overlap;
             middle.id = 0;
+            middle.target.reset();
             if (std::abs(op.semitones - std::round(op.semitones)) < 1e-8 && middle.key.known())
                 middle.key.tonic =
                     (middle.key.tonic + int(std::round(op.semitones)) % 12 + 12) % 12;
@@ -366,24 +609,26 @@ static KeyMap shiftedKeys(const KeyMap &source, const std::vector<PitchOperation
 Document transposePlan(const Document &d, const std::vector<PitchOperation> &plan,
                        const std::function<bool()> &cancelled, Frame previewEnd) {
     Document result = d;
-    Frame previous = -1;
-    for (auto op : plan) {
-        d.check(op.range);
-        if (op.range.begin < previous || op.range.empty() || !std::isfinite(op.semitones) ||
-            std::abs(op.semitones) > 24)
-            throw std::runtime_error("转调区间或半音参数无效。");
-        previous = op.range.end;
+    auto effective = allowedPitchPlan(d, plan);
+    PitchStream stream(d, effective);
+    for (auto op : effective) {
         if (previewEnd >= 0)
             op.range.end = std::min(op.range.end, previewEnd);
         if (op.range.end <= op.range.begin || op.semitones == 0)
             continue;
         if (cancelled && cancelled())
             throw std::runtime_error("转调已取消。");
-        auto shifted = transpose(d, op.range, op.semitones, cancelled);
-        result = result.replace(op.range, shifted.slice(op.range));
+        std::vector<Piece> pieces;
+        for (Frame at = op.range.begin; at < op.range.end; at += 2048) {
+            auto chunk =
+                Document::from(d.rate, d.channels,
+                               stream.render({at, std::min(op.range.end, at + 2048)}, cancelled));
+            pieces.insert(pieces.end(), chunk.pieces.begin(), chunk.pieces.end());
+        }
+        result = result.replace(op.range, pieces);
     }
     result.markers = d.markers;
-    result.keys = shiftedKeys(d.keys, plan);
+    result.keys = shiftedKeys(d.keys, effective);
     return result;
 }
 } // namespace sk

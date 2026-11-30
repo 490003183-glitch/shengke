@@ -19,6 +19,9 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
     return effect(source, {range.end - fade, range.end}, Effect::FadeOut);
 }
 @implementation SKKeyLane
+- (BOOL)acceptsFirstResponder {
+    return YES;
+}
 - (BOOL)isFlipped {
     return YES;
 }
@@ -28,7 +31,8 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
     auto &map = self.owner->editor.state.audio.keys;
     [self removeAllToolTips];
     if (map.regions.empty()) {
-        label(self.owner.analysingKeys ? @"正在识别调性… 仍可选择片段和试听" : @"尚无调性区间",
+        label(self.owner.analysingKeys ? @"正在识别调性… 仍可选择片段和试听"
+                                       : @"右键空白处新建 Key 定义块",
               NSMakePoint(48, 8), 12, secondary());
         return;
     }
@@ -54,8 +58,9 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
         if (r.confirmed)
             line(NSMakePoint(left + 7, NSMaxY(rect) - 3),
                  NSMakePoint(std::min(right - 7, left + 27), NSMaxY(rect) - 3), accent, 2);
-        textIn(ns(numberedKey(r.key)), NSMakeRect(left + 7, 8, std::max(1., right - left - 14), 18),
-               12, accent, NO, NO, NSTextAlignmentLeft);
+        auto title = numberedKey(r.key) + (r.target ? " → " + keyTargetText(*r.target) : "");
+        textIn(ns(title), NSMakeRect(left + 7, 8, std::max(1., right - left - 14), 18), 12, accent,
+               NO, NO, NSTextAlignmentLeft);
         // AppKit does not retain a tooltip owner. The view remains valid for this rectangle;
         // construct the text only when requested, never pass a temporary NSString as owner.
         [self addToolTipRect:rect owner:self userData:nil];
@@ -78,7 +83,7 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
         if (point.x < left || point.x >= right)
             continue;
         return
-            [NSString stringWithFormat:@"%@\n%@ – %@\n%@；单击选中，双击修正，拖动边界调整。",
+            [NSString stringWithFormat:@"%@\n%@ – %@\n%@；右键设置目标或删除识别区，拖动边界调整。",
                                        ns(numberedKey(r.key)),
                                        ns(timeText(r.range.begin / app->editor.state.audio.rate)),
                                        ns(timeText(r.range.end / app->editor.state.audio.rate)),
@@ -92,56 +97,69 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
     [self removeAllToolTips];
 }
 - (NSInteger)boundaryAt:(NSPoint)point {
+    return [self boundaryAt:point right:nullptr];
+}
+- (NSInteger)boundaryAt:(NSPoint)point right:(BOOL *)right {
     if (!NSPointInRect(point, self.bounds))
         return -1;
     auto &regions = self.owner->editor.state.audio.keys.regions;
     NSInteger nearest = -1;
     double distance = 7;
-    for (size_t i = 0; i + 1 < regions.size(); ++i) {
-        if (regions[i].range.end != regions[i + 1].range.begin)
-            continue;
-        double x = [self.owner.root.wave xAt:regions[i].range.end];
-        double delta = std::abs(point.x - x);
-        if (x >= 48 && x <= self.bounds.size.width - 12 && delta < distance) {
-            nearest = NSInteger(i);
-            distance = delta;
+    for (size_t i = 0; i < regions.size(); ++i) {
+        for (bool end : {false, true}) {
+            if (!end && i && regions[i - 1].range.end == regions[i].range.begin)
+                continue;
+            double x =
+                [self.owner.root.wave xAt:end ? regions[i].range.end : regions[i].range.begin];
+            double delta = std::abs(point.x - x);
+            if (x >= 48 && x <= self.bounds.size.width - 12 && delta < distance) {
+                nearest = NSInteger(i);
+                distance = delta;
+                if (right)
+                    *right = end;
+            }
         }
     }
     return nearest;
 }
 - (Frame)clampedBoundary:(Frame)frame {
-    auto &regions = self.owner->editor.state.audio.keys.regions;
-    for (size_t i = 0; i + 1 < regions.size(); ++i)
-        if (regions[i].id == self.dragRegion)
-            return std::clamp(frame, regions[i].range.begin + 1, regions[i + 1].range.end - 1);
-    return frame;
+    return clampKeyBoundary(self.owner->editor.state.audio, self.dragRegion, frame,
+                            self.draggingRight);
 }
 - (void)resetCursorRects {
     [super resetCursorRects];
     auto &regions = self.owner->editor.state.audio.keys.regions;
-    for (size_t i = 0; i + 1 < regions.size(); ++i) {
-        if (regions[i].range.end != regions[i + 1].range.begin)
-            continue;
-        double x = [self.owner.root.wave xAt:regions[i].range.end];
-        if (x >= 48 && x <= self.bounds.size.width - 12)
-            [self addCursorRect:NSMakeRect(x - 6, 0, 12, self.bounds.size.height)
-                         cursor:NSCursor.resizeLeftRightCursor];
+    for (size_t i = 0; i < regions.size(); ++i) {
+        for (bool end : {false, true}) {
+            if (!end && i && regions[i - 1].range.end == regions[i].range.begin)
+                continue;
+            double x =
+                [self.owner.root.wave xAt:end ? regions[i].range.end : regions[i].range.begin];
+            if (x >= 48 && x <= self.bounds.size.width - 12)
+                [self addCursorRect:NSMakeRect(x - 6, 0, 12, self.bounds.size.height)
+                             cursor:NSCursor.resizeLeftRightCursor];
+        }
     }
 }
 - (void)mouseDown:(NSEvent *)event {
+    if (event.modifierFlags & NSEventModifierFlagControl) {
+        [self rightMouseDown:event];
+        return;
+    }
     if (![self.owner canEdit])
         return;
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
     auto regions = self.owner->editor.state.audio.keys.regions;
     self.dragRegion = 0;
-    NSInteger boundary = [self boundaryAt:p];
+    BOOL right = YES;
+    NSInteger boundary = [self boundaryAt:p right:&right];
     if (boundary >= 0) {
         auto &left = regions[size_t(boundary)];
         [self.owner chooseKeyRegion:left.id];
         [self.owner stop];
         self.dragRegion = left.id;
-        self.draggingRight = YES;
-        self.dragBoundary = left.range.end;
+        self.draggingRight = right;
+        self.dragBoundary = right ? left.range.end : left.range.begin;
         [NSCursor.resizeLeftRightCursor set];
         return;
     }
@@ -154,6 +172,23 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
             break;
         }
 }
+- (void)rightMouseDown:(NSEvent *)event {
+    if (![self.owner canEdit])
+        return;
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    if (!NSPointInRect(p, self.bounds) || p.x < 48 || p.x > self.bounds.size.width - 12)
+        return;
+    for (auto &r : self.owner->editor.state.audio.keys.regions)
+        if (p.x >= [self.owner.root.wave xAt:r.range.begin] &&
+            p.x < [self.owner.root.wave xAt:r.range.end]) {
+            [self.owner showKeyTarget:r.id at:NSMakeRect(p.x, 3, 1, self.bounds.size.height - 6)];
+            return;
+        }
+    double end = [self.owner.root.wave xAt:self.owner->editor.state.audio.frames()];
+    if (p.x < end)
+        [self.owner showKeyCreationAt:[self.owner.root.wave frameAt:p.x]
+                                 rect:NSMakeRect(p.x, 3, 1, self.bounds.size.height - 6)];
+}
 - (void)mouseDragged:(NSEvent *)event {
     if (!self.dragRegion || ![self.owner canEdit])
         return;
@@ -165,7 +200,9 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
 }
 - (void)mouseUp:(NSEvent *)event {
     if (self.dragRegion)
-        [self.owner moveKeyBoundary:self.dragRegion frame:self.dragBoundary right:YES];
+        [self.owner moveKeyBoundary:self.dragRegion
+                              frame:self.dragBoundary
+                              right:self.draggingRight];
     self.dragRegion = 0;
     [self.window invalidateCursorRectsForView:self];
     self.needsDisplay = YES;
@@ -176,110 +213,6 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
 @end
 
 @implementation SKApp (KeyTools)
-- (void)showKeyAnalysis {
-    if (!editor.state.audio.frames())
-        return;
-    BOOL reopening = !self.keyPanel.visible;
-    if (!self.keyPanel) {
-        self.keyPanel = [[NSPanel alloc]
-            initWithContentRect:NSMakeRect(0, 0, 526, 500)
-                      styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                NSWindowStyleMaskUtilityWindow
-                        backing:NSBackingStoreBuffered
-                          defer:NO];
-        self.keyPanel.title = @"识别调性（Key）";
-        self.keyPanel.releasedWhenClosed = NO;
-        self.keyPanel.delegate = self;
-        self.keyPanel.floatingPanel = YES;
-        self.keyPanel.hidesOnDeactivate = YES;
-        NSView *v = [[SKPitchView alloc] initWithFrame:NSMakeRect(0, 0, 526, 500)];
-        self.keyPanel.contentView = v;
-        auto addLabel = [&](NSString *text, double y, double size) {
-            NSTextField *f = field(text, size);
-            f.frame = NSMakeRect(22, y, 482, 25);
-            [v addSubview:f];
-            return f;
-        };
-        addLabel(@"识别参数", 456, 18);
-        addLabel(@"分析窗口长度", 413, 13);
-        self.keyWindowField = [[NSTextField alloc] initWithFrame:NSMakeRect(204, 412, 100, 26)];
-        [v addSubview:self.keyWindowField];
-        NSTextField *seconds = field(@"秒 · 每次判断参考的时长", 12);
-        seconds.frame = NSMakeRect(314, 413, 190, 24);
-        [v addSubview:seconds];
-        addLabel(@"最短调性段长度", 376, 13);
-        self.keyMinimumField = [[NSTextField alloc] initWithFrame:NSMakeRect(204, 375, 100, 26)];
-        [v addSubview:self.keyMinimumField];
-        seconds = field(@"秒 · 短变化合并到相邻段", 12);
-        seconds.frame = NSMakeRect(314, 376, 190, 24);
-        [v addSubview:seconds];
-        auto action = [&](NSString *title, SEL selector, NSRect frame) {
-            SKActionButton *b = [[SKActionButton alloc] initWithFrame:frame];
-            b.title = title;
-            b.target = self;
-            b.action = selector;
-            b.font = [NSFont systemFontOfSize:13];
-            [v addSubview:b];
-            return b;
-        };
-        self.keyApply =
-            action(@"应用", @selector(applyKeyAnalysis:), NSMakeRect(394, 331, 110, 30));
-        addLabel(@"修改参数后点应用；已确认区间会保留。", 334, 12);
-        // Keep this explanatory line separate from the button's hit area.
-        ((NSTextField *)v.subviews.lastObject).frame = NSMakeRect(22, 334, 360, 24);
-        self.keyIndicator =
-            [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(22, 304, 482, 10)];
-        self.keyIndicator.indeterminate = NO;
-        self.keyIndicator.minValue = 0;
-        self.keyIndicator.maxValue = 100;
-        [v addSubview:self.keyIndicator];
-        self.keyStatus = addLabel(@"尚未分析", 274, 12);
-        self.keyStatus.textColor = NSColor.secondaryLabelColor;
-        addLabel(@"选中区间 · 确认或修正", 233, 17).frame = NSMakeRect(22, 233, 240, 25);
-        self.keyRegionInfo = addLabel(@"点击波形上方的调性区间", 204, 12);
-        self.keyRegionInfo.frame = NSMakeRect(22, 199, 240, 34);
-        self.keyRegionInfo.maximumNumberOfLines = 2;
-        self.keyRegionInfo.cell.wraps = YES;
-        self.keyPiano = [[SKPiano alloc] initWithFrame:NSMakeRect(270, 195, 234, 78)];
-        self.keyPiano.owner = self;
-        [v addSubview:self.keyPiano];
-        self.keyCorrection = keyPicker(NSMakeRect(22, 165, 230, 28));
-        [v addSubview:self.keyCorrection];
-        self.keyConfirm = action(@"确认 Key 与区间", @selector(confirmSelectedKey:),
-                                 NSMakeRect(269, 163, 235, 30));
-        NSTextField *a = field(@"起点（秒）", 12);
-        a.frame = NSMakeRect(22, 127, 86, 22);
-        [v addSubview:a];
-        self.keyStart = [[NSTextField alloc] initWithFrame:NSMakeRect(111, 125, 132, 26)];
-        [v addSubview:self.keyStart];
-        a = field(@"终点（秒）", 12);
-        a.frame = NSMakeRect(269, 127, 86, 22);
-        [v addSubview:a];
-        self.keyEnd = [[NSTextField alloc] initWithFrame:NSMakeRect(358, 125, 146, 26)];
-        [v addSubview:self.keyEnd];
-        self.keyAudition =
-            action(@"试听 / 停止", @selector(auditionSelectedKey:), NSMakeRect(22, 78, 145, 30));
-        NSButton *transpose =
-            action(@"执行转调…", @selector(command:), NSMakeRect(359, 78, 145, 30));
-        transpose.tag = 46;
-        NSTextField *help =
-            addLabel(@"识别与转调分开操作。浮窗可关闭，结果保留在当前音频中。", 32, 11);
-        help.textColor = NSColor.secondaryLabelColor;
-        [self.keyWindowField setAccessibilityLabel:@"分析窗口长度（秒）"];
-        [self.keyMinimumField setAccessibilityLabel:@"最短调性段长度（秒）"];
-        [self.keyPanel center];
-    }
-    if ((reopening || !editor.state.audio.keys.analysed) && !self.analysingKeys) {
-        self.keyWindowField.doubleValue = editor.state.audio.keys.parameters.windowSeconds;
-        self.keyMinimumField.doubleValue = editor.state.audio.keys.parameters.minimumSeconds;
-    }
-    [self.keyPanel makeKeyAndOrderFront:nil];
-    if (selectedKeyID)
-        [self fillKeyRegionFields:selectedKeyID];
-    [self updateKeyPanel];
-    if (!editor.state.audio.keys.analysed && !self.analysingKeys)
-        [self applyKeyAnalysis:nil];
-}
 - (void)applyKeyAnalysis:(id)sender {
     if (self.analysingKeys || ![self canEdit] || !editor.state.audio.frames())
         return;
@@ -306,7 +239,7 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
         self.keyStatus.stringValue = ns(e.what());
         return;
     }
-    [self.keyPanel makeFirstResponder:nil];
+    [self.window makeFirstResponder:self.root.wave];
     [self flushGain];
     auto snapshot = editor.state.audio;
     keySourceRevision = snapshot.revision;
@@ -387,11 +320,29 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
     self.keyRegionInfo.stringValue = @"点击波形上方的调性区间";
 }
 - (void)updateKeyPanel {
+    if (self.keyCreatePopover.shown) {
+        if (keyCreationSourceRevision != editor.state.audio.revision)
+            [self.keyCreatePopover close];
+        else if (self.keyCreationBusy && keyCreationProgress) {
+            self.keyCreateIndicator.doubleValue = keyCreationProgress->load() * 100;
+            self.keyCreateStatus.stringValue = [NSString
+                stringWithFormat:@"正在识别点击后 %.2f 秒 · %.0f%%\n关闭此框可取消。",
+                                 keyCreationAnalysisRange.size() / editor.state.audio.rate,
+                                 self.keyCreateIndicator.doubleValue];
+        }
+    }
     if (self.analysingKeys && keySourceRevision != editor.state.audio.revision && keyCancellation)
         keyCancellation->store(true);
     BOOL can = [self canEdit];
+    size_t pending = std::count_if(editor.state.audio.keys.regions.begin(),
+                                   editor.state.audio.keys.regions.end(),
+                                   [](auto &r) { return bool(r.target); });
+    self.keyPlanSummary.stringValue = [NSString
+        stringWithFormat:@"待执行 %zu 个区间 · %@\n右键 Key 块设置目标或删除识别区", pending,
+                         defaultTargetDo >= 0 ? ns("默认 " + numberedKey({defaultTargetDo, false}))
+                                              : @"尚无默认调号"];
     self.keyApply.enabled = !self.analysingKeys && can && editor.state.audio.frames();
-    self.keyWindowField.enabled = self.keyMinimumField.enabled = !self.analysingKeys;
+    self.keyWindowField.enabled = self.keyMinimumField.enabled = !self.analysingKeys && can;
     bool selected = false;
     for (auto &r : editor.state.audio.keys.regions)
         if (r.id == selectedKeyID)
@@ -403,7 +354,10 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
         self.keyEnd.stringValue = @"";
         self.keyRegionInfo.stringValue = @"点击波形上方的调性区间";
     }
-    self.keyConfirm.enabled = self.keyAudition.enabled = can && selected;
+    self.keyConfirm.enabled = can && selected;
+    self.keyAudition.enabled = can && editor.state.audio.frames();
+    self.keyAudition.title =
+        keyAuditionOrigin && (self.playing || self.paused) ? @"停止试听" : @"从光标试听";
     self.keyCorrection.enabled = self.keyStart.enabled = self.keyEnd.enabled = can && selected;
     if (self.analysingKeys && keyProgress) {
         double progress = keyProgress->load() * 100;
@@ -419,6 +373,7 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
             [self select:r.range];
             [self fillKeyRegionFields:identifier];
             [self updateKeyPanel];
+            [self.window makeFirstResponder:self.root.keyLane];
             return;
         }
 }
@@ -432,7 +387,7 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
         auto key = parseKey(text(self.keyCorrection));
         Range range{parseTime(text(self.keyStart), editor.state.audio.rate),
                     parseTime(text(self.keyEnd), editor.state.audio.rate)};
-        [self.keyPanel makeFirstResponder:nil];
+        [self.window makeFirstResponder:self.root.wave];
         Document next = editor.state.audio;
         confirmKeyRegion(next, selectedKeyID, key, range);
         editor.commit(std::move(next), range, "确认调性区间");
@@ -448,23 +403,16 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
         return;
     try {
         Document next = editor.state.audio;
-        uint64_t leftID = identifier;
-        if (!right) {
-            auto &regions = next.keys.regions;
-            for (size_t i = 1; i < regions.size(); ++i)
-                if (regions[i].id == identifier)
-                    leftID = regions[i - 1].id;
-        }
-        if (!moveSharedKeyBoundary(next, leftID, frame))
+        if (!sk::moveKeyBoundary(next, identifier, frame, right))
             return;
         Range selected;
         for (auto &r : next.keys.regions)
-            if (r.id == leftID) {
+            if (r.id == identifier) {
                 selected = r.range;
-                frame = r.range.end;
+                frame = right ? r.range.end : r.range.begin;
             }
         editor.commit(std::move(next), selected, "调整调性边界");
-        [self chooseKeyRegion:leftID];
+        [self chooseKeyRegion:identifier];
         [self refresh];
         Range audition{frame, std::min(editor.state.audio.frames(),
                                        frame + Frame(llround(editor.state.audio.rate)))};
@@ -481,12 +429,30 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
 - (void)auditionSelectedKey:(id)sender {
     if (![self canEdit])
         return;
-    if (self.playing)
+    if (self.playing || (self.paused && keyAuditionOrigin)) {
         [self stop];
-    else {
-        [self chooseKeyRegion:selectedKeyID];
-        [self command:@30];
+        [self refresh];
+        return;
     }
-    [self refresh];
+    // Capture the cursor before stop/selection handling can reset it.
+    Frame cursor = std::clamp<Frame>(self.playhead, 0, editor.state.audio.frames());
+    Range range{cursor, editor.state.audio.frames()};
+    if (range.empty()) {
+        self.status = @"光标已在音频末尾，请先移动光标";
+        [self refresh];
+        return;
+    }
+    try {
+        [self playFrom:cursor range:range document:editor.state.audio preview:YES pendingKeys:YES];
+        if (self.playing) {
+            keyAuditionOrigin = cursor;
+            self.status =
+                keyStream ? @"从光标实时预听移调 · 尚未应用" : @"从光标试听原声 · 尚无待执行目标";
+        }
+        [self refresh];
+    } catch (const std::exception &e) {
+        self.status = ns(e.what());
+        [self refresh];
+    }
 }
 @end

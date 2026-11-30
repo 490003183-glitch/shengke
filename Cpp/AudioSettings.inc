@@ -32,11 +32,17 @@ static AudioRoute readRouteDictionary(id object) {
     return [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:@"audio-settings.plist"]];
 }
 - (void)loadPreferences {
+    defaultTargetDo = -1;
+    self.quickToolIDs = normalizedQuickTools(nil);
     NSDictionary *d = [NSDictionary dictionaryWithContentsOfURL:self.preferencesURL];
     if (![d[@"version"] isEqual:@1])
         return;
+    self.quickToolIDs = normalizedQuickTools(d[@"quickTools"]);
     inputRoute = readRouteDictionary(d[@"input"]);
     outputRoute = readRouteDictionary(d[@"output"]);
+    id target = d[@"defaultTargetDo"];
+    if ([target isKindOfClass:NSNumber.class] && [target intValue] >= 0 && [target intValue] < 12)
+        defaultTargetDo = [target intValue];
     id fade = d[@"gainFadeMS"];
     if ([fade isKindOfClass:NSNumber.class] && std::isfinite([fade doubleValue]) &&
         [fade doubleValue] >= 0 && [fade doubleValue] <= 5000)
@@ -54,7 +60,9 @@ static AudioRoute readRouteDictionary(id object) {
         @"version" : @1,
         @"input" : routeDictionary(inputRoute),
         @"output" : routeDictionary(outputRoute),
-        @"gainFadeMS" : @(editor.gainFadeMS)
+        @"gainFadeMS" : @(editor.gainFadeMS),
+        @"defaultTargetDo" : @(defaultTargetDo),
+        @"quickTools" : self.quickToolIDs ?: normalizedQuickTools(nil)
     };
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:d
                                                               format:NSPropertyListXMLFormat_v1_0
@@ -201,8 +209,6 @@ static AudioRoute readRouteDictionary(id object) {
         return;
     [self flushGain];
     [self stop];
-    self.restoreKeyPanelAfterSettings = self.keyPanel.visible;
-    [self.keyPanel orderOut:nil];
     self.settingsPanel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 620, 490)
                                                     styleMask:NSWindowStyleMaskTitled
                                                       backing:NSBackingStoreBuffered
@@ -274,9 +280,6 @@ static AudioRoute readRouteDictionary(id object) {
     [self.settingsPanel orderOut:nil];
     self.settingsPanel = nil;
     self.panelOpen = NO;
-    if (self.restoreKeyPanelAfterSettings)
-        [self.keyPanel orderFront:nil];
-    self.restoreKeyPanelAfterSettings = NO;
     [self.window makeFirstResponder:self.root.wave];
     [self refresh];
 }

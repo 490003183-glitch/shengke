@@ -18,8 +18,6 @@ static std::string inputText(NSTextField *field) {
     if (![self canEdit] || !editor.state.audio.frames())
         return;
     [self stop];
-    self.restoreKeyPanelAfterPitch = self.keyPanel.visible;
-    [self.keyPanel orderOut:nil];
     self.pitchPanel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 550, 456)
                                                  styleMask:NSWindowStyleMaskTitled
                                                    backing:NSBackingStoreBuffered
@@ -131,11 +129,13 @@ static std::string inputText(NSTextField *field) {
         double n = std::stod(text, &parsed);
         if (parsed != text.size() || !std::isfinite(n) || n < -24 || n > 24)
             throw std::runtime_error("请输入 −24 至 +24 半音，可输入小数。");
-        return {{range, n}};
+        return allowedPitchPlan(editor.state.audio, {{range, n}});
     }
     auto target = parseKey(inputText(self.pitchTarget));
     if (mode == 1)
-        return uniformKeyPlan(range, parseKey(inputText(self.pitchSource)), target);
+        return allowedPitchPlan(
+            editor.state.audio,
+            uniformKeyPlan(range, parseKey(inputText(self.pitchSource)), target));
     return normalizeKeyPlan(editor.state.audio, range, target);
 }
 - (void)updatePitchSummary {
@@ -147,6 +147,11 @@ static std::string inputText(NSTextField *field) {
     self.pitchTarget.enabled = mode != 0;
     try {
         auto plan = [self currentPitchPlan];
+        if (plan.empty()) {
+            self.pitchStatus.stringValue = @"此范围已删除识别区，将跳过移调。";
+            self.pitchApply.enabled = self.pitchPreview.enabled = NO;
+            return;
+        }
         NSMutableArray *parts = [NSMutableArray array];
         for (auto &op : plan)
             [parts addObject:[NSString stringWithFormat:@"%@ → %@：%+.2f 半音",
@@ -178,19 +183,30 @@ static std::string inputText(NSTextField *field) {
     }
 }
 - (void)controlTextDidChange:(NSNotification *)notification {
+    if (notification.object == self.keySemitoneField) {
+        self.keyTargetUsesSemitones = YES;
+        [self updateKeyTargetSummary];
+        return;
+    }
+    if (notification.object == self.keyTargetField)
+        self.keyTargetUsesSemitones = NO;
+    if (notification.object == self.keyTargetField || notification.object == self.keyCurrentField) {
+        [self updateKeyTargetSummary];
+        return;
+    }
     if (notification.object == self.root.wave.knob.fadeField)
         [self gainFadeChanged:notification.object];
-    if (self.parallelPanel && ([self.compressorFields containsObject:notification.object] ||
-                               notification.object == self.parallelMixField ||
-                               notification.object == self.parallelOutputField))
-        [self parallelChanged:notification.object];
+
     if (notification.object == self.pitchField || notification.object == self.pitchSource ||
         notification.object == self.pitchTarget)
         [self pitchValueChanged:notification.object];
 }
 - (void)comboBoxSelectionDidChange:(NSNotification *)notification {
     dispatch_async(dispatch_get_main_queue(), ^{
-        [self pitchValueChanged:notification.object];
+        if (notification.object == self.keyCurrentField)
+            [self updateKeyTargetSummary];
+        else
+            [self pitchValueChanged:notification.object];
     });
 }
 - (void)pitchValueChanged:(id)sender {
@@ -222,9 +238,6 @@ static std::string inputText(NSTextField *field) {
     [self.pitchPanel orderOut:nil];
     self.pitchPanel = nil;
     self.panelOpen = NO;
-    if (self.restoreKeyPanelAfterPitch)
-        [self.keyPanel orderFront:nil];
-    self.restoreKeyPanelAfterPitch = NO;
     self.status = @"转调已取消 · 音频未修改";
     [self refresh];
     [self.window makeFirstResponder:self.root.wave];
@@ -315,9 +328,6 @@ static std::string inputText(NSTextField *field) {
                     [self.pitchPanel orderOut:nil];
                     self.pitchPanel = nil;
                     self.panelOpen = NO;
-                    if (self.restoreKeyPanelAfterPitch)
-                        [self.keyPanel orderFront:nil];
-                    self.restoreKeyPanelAfterPitch = NO;
                     self.playhead = self->editor.state.selection.begin;
                     self->selectedKeyID = 0;
                     self.status = @"转调完成 · 时长不变 · ⌘Z 一次撤销";

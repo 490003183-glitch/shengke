@@ -1,14 +1,18 @@
 #include "AudioDevices.hpp"
 #include "AudioFile.hpp"
+#include "BranchGraph.hpp"
 #include "Core.hpp"
+#include "EncryptedAudio.hpp"
 #include "KeyAnalysis.hpp"
-#include "ParallelProcessing.hpp"
+#include "PeakProtection.hpp"
 #include "PitchShift.hpp"
+#include "PluginProcess.hpp"
 #include "ReferenceTone.hpp"
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <deque>
+#include <iostream>
 #include <optional>
 
 using namespace sk;
@@ -69,14 +73,7 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
 static void symbol(NSString *, NSRect, NSColor *);
 static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAlignment);
 @class SKApp, SKWave, SKRoot, SKKnob;
-@interface SKBlendKnob : NSControl
-@property double value, lastY;
-- (void)adjust:(double)amount;
-@end
-@interface SKReductionMeter : NSView
-@property double reduction;
-@end
-struct ParallelPreviewMeter {
+struct PlaybackMeter {
     Frame begin, end;
     double reduction;
     float peaks[2];
@@ -94,6 +91,7 @@ struct ParallelPreviewMeter {
 @property BOOL draggingRight;
 @property Frame dragBoundary;
 - (NSInteger)boundaryAt:(NSPoint)point;
+- (NSInteger)boundaryAt:(NSPoint)point right:(BOOL *)right;
 - (Frame)clampedBoundary:(Frame)frame;
 - (NSString *)view:(NSView *)view
     stringForToolTip:(NSToolTipTag)tag
@@ -146,6 +144,18 @@ struct ParallelPreviewMeter {
 @property CGFloat symbolSize;
 @property BOOL alignLeft;
 @end
+@interface SKQuickTools : NSView
+@property(weak) SKApp *owner;
+@property NSArray<NSNumber *> *displayedIDs;
+@property NSMutableArray<SKActionButton *> *buttons;
+@property SKActionButton *customize;
+- (void)refresh;
+- (NSMenu *)customizationMenu;
+- (void)toggleTool:(id)sender;
+@end
+@interface SKQuickToolButton : SKActionButton
+@property(weak) SKQuickTools *strip;
+@end
 @interface SKInspector : NSView
 @property(weak) SKApp *owner;
 @end
@@ -157,6 +167,8 @@ struct ParallelPreviewMeter {
 @interface SKBusyOverlay : NSView
 @property(weak) SKApp *owner;
 @property NSProgressIndicator *spinner;
+@property NSProgressIndicator *importBar;
+@property NSButton *cancelImport;
 @end
 @interface SKSliderCell : NSSliderCell
 @end
@@ -170,7 +182,8 @@ struct ParallelPreviewMeter {
 @property NSMutableArray<NSTextField *> *timeFields;
 @property NSSegmentedControl *units, *tabs;
 @property NSPopUpButton *amplitude;
-@property NSButton *follow, *notes, *mute;
+@property NSButton *follow, *notes, *mute, *keyExecute;
+@property SKQuickTools *quickTools;
 @property NSSlider *monitor;
 @property NSScrollView *inspectorScroll;
 @property SKInspector *inspector;
@@ -194,8 +207,8 @@ struct ParallelPreviewMeter {
 @property NSString *filename;
 @property(weak) SKApp *owner;
 @end
-@interface SKApp
-    : NSObject <NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSTextViewDelegate> {
+@interface SKApp : NSObject <NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation,
+                             NSTextViewDelegate, NSPopoverDelegate> {
   @public
     Editor editor;
     std::shared_ptr<ReferenceTone> referenceTone;
@@ -209,6 +222,18 @@ struct ParallelPreviewMeter {
     std::optional<Source> source;
     std::unique_ptr<Notes> notesStore;
     Document playback;
+    std::optional<Frame> keyAuditionOrigin;
+    std::shared_ptr<PitchStream> keyStream;
+    std::shared_ptr<std::atomic<bool>> keyPlaybackCancellation;
+    bool keyRenderPending, keyPlaybackStarted, keyPlaybackMode;
+    Range keyGainRange;
+    double keyGainDB, keyGainFadeMS;
+    Frame keyMeterFrames;
+    std::deque<PlaybackMeter> keyPlaybackMeters;
+#ifdef SK_UI_CHECKS
+    std::vector<float> keyScheduledSamples;
+    bool keyRenderedOffMain;
+#endif
     Range playRange;
     Frame scheduled, origin, lastMeterElapsed;
     std::optional<std::pair<double, double>> previousView;
@@ -218,42 +243,65 @@ struct ParallelPreviewMeter {
     float meter[2], holds[2];
     bool clipped[2];
     std::shared_ptr<std::atomic<bool>> pitchCancellation;
+    std::shared_ptr<std::atomic<bool>> importCancellation;
+    std::shared_ptr<std::atomic<double>> importProgress;
     std::shared_ptr<std::atomic<bool>> keyCancellation;
     std::shared_ptr<std::atomic<double>> keyProgress;
     uint64_t keyGeneration, keySourceRevision, selectedKeyID;
-    ParallelSettings parallelSettings, parallelDraft;
+    uint64_t targetKeyID;
+    Range keyCreationGap;
+    Range keyCreationAnalysisRange;
+    MusicalKey keyCreationDetected;
+    uint64_t keyCreationGeneration, keyCreationSourceRevision;
+    std::shared_ptr<std::atomic<bool>> keyCreationCancellation;
+    std::shared_ptr<std::atomic<double>> keyCreationProgress;
+    int defaultTargetDo;
     Document parallelSource;
     Range parallelRange;
-    std::shared_ptr<ParallelProcessor> parallelPreview;
     std::shared_ptr<std::atomic<bool>> parallelCancellation;
     std::shared_ptr<std::atomic<double>> parallelProgress;
-    std::deque<ParallelPreviewMeter> parallelMeters;
     uint64_t parallelGeneration;
+    BranchGraph branchGraph;
+    Frame branchCursor;
+    double branchViewStart, branchViewLength;
 }
 @property SKWindow *window;
 @property SKRoot *root;
+@property(copy) NSArray<NSNumber *> *quickToolIDs;
 @property NSPanel *workflow;
 @property NSPanel *pitchPanel;
-@property NSPanel *keyPanel;
+@property NSView *keyInspector;
+@property NSPopover *keyTargetPopover;
+@property NSTextField *keyTargetField, *keyTargetSummary, *keyPlanSummary;
+@property NSButton *keyTargetSet;
+@property NSTextField *keySemitoneField;
+@property NSButton *keySemitoneDown, *keySemitoneUp;
+@property BOOL keyTargetUsesSemitones;
+@property NSComboBox *keyCurrentField;
+@property NSButton *keyCurrentConfirm;
+@property NSPopover *keyCreatePopover;
+@property NSComboBox *keyCreateValue;
+@property NSTextField *keyCreateStart, *keyCreateEnd, *keyCreateStatus;
+@property NSButton *keyCreateButton;
+@property NSProgressIndicator *keyCreateIndicator;
+@property BOOL keyCreationBusy;
 @property SKPiano *keyPiano;
 @property AVAudioEngine *referenceEngine;
 @property AVAudioSourceNode *referenceNode;
-@property NSPanel *parallelPanel;
-@property SKBlendKnob *blendKnob;
-@property NSMutableArray<NSTextField *> *compressorFields;
-@property NSTextField *parallelMixField, *parallelOutputField, *parallelStatus, *parallelReduction,
-    *parallelPeak;
-@property NSSlider *parallelOutputSlider;
-@property SKReductionMeter *parallelGRBar;
-@property NSPopUpButton *parallelEffect;
+@property NSView *branchWorkspace;
+@property NSInteger branchSaveTag;
+@property NSTextField *parallelStatus;
 @property NSMutableArray<NSButton *> *parallelAuditions;
 @property NSButton *parallelApply, *parallelStop;
-@property NSInteger parallelMode;
-@property BOOL restoreKeyPanelAfterParallel;
+@property NSMutableArray<NSView *> *branchTracks;
+@property NSProgressIndicator *branchIndicator;
+@property NSTextField *branchPointTime, *branchPointValue, *branchPointLabel;
+@property NSInteger branchSelectedTrack, branchSelectedPoint;
+@property BOOL branchBusy;
+@property BOOL branchInputInvalid;
 @property NSTextField *keyWindowField, *keyMinimumField, *keyStatus;
 @property NSButton *keyApply, *keyConfirm, *keyAudition;
 @property NSProgressIndicator *keyIndicator;
-@property BOOL restoreKeyPanelAfterPitch;
 @property NSComboBox *keyCorrection;
 @property NSTextField *keyStart, *keyEnd, *keyRegionInfo;
 @property BOOL analysingKeys;
@@ -276,13 +324,14 @@ struct ParallelPreviewMeter {
 @property NSPopUpButton *inputDevice, *outputDevice, *inputMode, *outputMode;
 @property NSPopUpButton *inputLeft, *inputRight, *outputLeft, *outputRight;
 @property NSTextField *settingsStatus;
-@property BOOL restoreKeyPanelAfterSettings, requestingRecordingPermission;
+@property BOOL requestingRecordingPermission;
 @property NSURL *recordingURL;
 @property NSTimer *timer;
 @property NSString *fileName;
 @property NSString *status;
 @property BOOL busy, playing, paused, recording, loop, muted, previewing, panelOpen, allowQuit,
     follow;
+@property BOOL importing;
 @property Frame playhead;
 @property float volume;
 @property NSInteger activeDrags;
@@ -306,12 +355,18 @@ struct ParallelPreviewMeter {
 - (void)error:(NSString *)message;
 - (void)stop;
 - (void)playFrom:(Frame)start range:(Range)range document:(Document)document preview:(BOOL)preview;
+- (void)playFrom:(Frame)start
+           range:(Range)range
+        document:(Document)document
+         preview:(BOOL)preview
+     pendingKeys:(BOOL)pendingKeys;
 - (void)beginPlayback:(Frame)start
                 range:(Range)range
              document:(Document)document
               preview:(BOOL)preview
-            processor:(std::shared_ptr<ParallelProcessor>)processor;
+          pendingKeys:(BOOL)pendingKeys;
 - (void)fillPlayback;
+- (void)fillKeyPlayback;
 - (void)select:(Range)range;
 - (void)flushGain;
 - (void)loadURL:(NSURL *)url;
@@ -329,6 +384,11 @@ struct ParallelPreviewMeter {
 - (void)editWith:(std::function<void(Editor &)>)action;
 @end
 
+@interface SKApp (Import)
+- (void)loadImportedURL:(NSURL *)url;
+- (void)cancelMusicImport:(id)sender;
+@end
+
 @interface SKApp (Settings)
 - (void)showAudioSettings;
 - (void)settingsChanged:(id)sender;
@@ -344,15 +404,34 @@ struct ParallelPreviewMeter {
 
 @interface SKApp (Parallel)
 - (void)showParallel;
-- (ParallelSettings)readParallelSettings;
-- (void)parallelChanged:(id)sender;
 - (void)parallelAudition:(id)sender;
 - (void)parallelApplyAction:(id)sender;
 - (void)cancelParallel:(id)sender;
 - (void)stopParallel:(id)sender;
 - (void)refreshParallelMeters;
 - (void)setParallelControlsEnabled:(BOOL)enabled;
+- (void)branchChanged;
+- (void)branchInsert:(id)sender;
+- (void)branchRemove:(id)sender;
+- (void)branchPointChanged:(id)sender;
+- (void)branchSelectTrack:(NSInteger)track point:(NSInteger)point;
+- (void)probeBranchEffect:(HostedEffect)effect track:(NSInteger)track;
+- (void)renderBranchesApply:(BOOL)apply;
+- (void)branchTransport:(NSInteger)tag;
 @end
+
+#ifdef SK_UI_CHECKS
+@interface SKApp (BranchChecks)
+- (void)runBranchWorkspaceChecks;
+@end
+@interface SKApp (ModeFeedbackChecks)
+- (void)runModeFeedbackChecks;
+@end
+@interface SKApp (KeyDefinitionChecks)
+- (void)runKeyDefinitionChecks;
+- (void)runKeyTargetControlChecks;
+@end
+#endif
 
 @interface SKApp (Transpose)
 - (void)showTranspose;
@@ -369,7 +448,6 @@ struct ParallelPreviewMeter {
 - (void)updateReferenceAudio;
 @end
 @interface SKApp (KeyTools)
-- (void)showKeyAnalysis;
 - (void)applyKeyAnalysis:(id)sender;
 - (void)updateKeyPanel;
 - (void)chooseKeyRegion:(uint64_t)identifier;
@@ -378,6 +456,23 @@ struct ParallelPreviewMeter {
 - (void)moveKeyBoundary:(uint64_t)identifier frame:(Frame)frame right:(BOOL)right;
 - (void)fillKeyRegionFields:(uint64_t)identifier;
 @end
+@interface SKApp (KeySidebar)
+- (void)ensureKeyInspector;
+- (void)showKeyAnalysis;
+- (BOOL)keyInspectorVisible;
+- (void)showKeyTarget:(uint64_t)identifier at:(NSRect)rect;
+- (void)showKeyCreationAt:(Frame)frame rect:(NSRect)rect;
+- (void)createSelectedKeyRegion:(id)sender;
+- (void)startKeyCreationAnalysis;
+- (void)cancelKeyCreationAnalysis;
+- (void)correctPopoverKey:(id)sender;
+- (void)updateKeyTargetSummary;
+- (KeyTarget)keyTargetDraft;
+- (void)stepKeyTarget:(id)sender;
+- (void)setSelectedKeyTarget:(id)sender;
+- (void)deleteSelectedKeyRegion:(id)sender;
+- (void)executeKeyTargets:(id)sender;
+@end
 @interface SKApp (Plugins)
 - (void)refreshPlugins:(id)sender;
 - (void)pluginInfo:(NSMenuItem *)sender;
@@ -385,7 +480,23 @@ struct ParallelPreviewMeter {
 @end
 
 #ifdef SK_UI_CHECKS
+@interface SKApp (KeyStreamingChecks)
+- (void)runKeyStreamingChecks;
+@end
+@interface SKApp (KeyFeedbackChecks)
+- (void)runKeyFeedbackChecks;
+@end
+@interface SKApp (ImportUIChecks)
+- (void)runImportUIChecks;
+@end
+@interface SKApp (KeyWorkflowChecks)
+- (void)runKeyWorkflowChecks;
+@end
 @interface SKApp (UIChecks)
+- (void)runPeakProtectionChecks;
+- (void)runQuickToolsChecks;
+- (void)runUndoShortcutChecks;
+- (void)runWaveScaleChecks;
 - (void)runUIChecks;
 @end
 @interface SKApp (NotesChecks)
@@ -418,10 +529,42 @@ struct ParallelPreviewMeter {
     [super sendEvent:event];
 }
 - (void)undo:(id)sender {
+    if ([self.firstResponder isKindOfClass:NSTextView.class]) {
+        [((NSTextView *)self.firstResponder).undoManager undo];
+        return;
+    }
     [self.owner command:@20];
 }
 - (void)redo:(id)sender {
+    if ([self.firstResponder isKindOfClass:NSTextView.class]) {
+        [((NSTextView *)self.firstResponder).undoManager redo];
+        return;
+    }
     [self.owner command:@21];
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    // Audio history lives in Editor, not NSWindow's NSTextView/NSUndoManager history.
+    // NSTextView may forward undo/redo to its window, so route its history explicitly.
+    if ([self.firstResponder isKindOfClass:NSTextView.class]) {
+        NSUndoManager *history = ((NSTextView *)self.firstResponder).undoManager;
+        if (item.action == @selector(undo:)) {
+            item.title = history.undoMenuItemTitle ?: @"撤销";
+            return history.canUndo;
+        }
+        if (item.action == @selector(redo:)) {
+            item.title = history.redoMenuItemTitle ?: @"重做";
+            return history.canRedo;
+        }
+    }
+    if (item.action == @selector(undo:)) {
+        item.title = @"撤销";
+        return [self.owner canEdit] && self.owner->editor.canUndo();
+    }
+    if (item.action == @selector(redo:)) {
+        item.title = @"重做";
+        return [self.owner canEdit] && self.owner->editor.canRedo();
+    }
+    return [super validateMenuItem:item];
 }
 - (void)cut:(id)sender {
     [self.owner command:@22];
@@ -483,11 +626,17 @@ struct ParallelPreviewMeter {
     [self mouseDragged:e];
 }
 - (BOOL)accessibilityPerformIncrement {
+    if (![self.owner canEdit])
+        return NO;
+    [self.window makeFirstResponder:self.owner.root.wave];
     self.owner->editor.adjustGain(.5);
     [self.owner refresh];
     return YES;
 }
 - (BOOL)accessibilityPerformDecrement {
+    if (![self.owner canEdit])
+        return NO;
+    [self.window makeFirstResponder:self.owner.root.wave];
     self.owner->editor.adjustGain(-.5);
     [self.owner refresh];
     return YES;
@@ -501,6 +650,9 @@ struct ParallelPreviewMeter {
     double axis = e.scrollingDeltaY;
     if ((e.modifierFlags & NSEventModifierFlagShift) && axis == 0)
         axis = e.scrollingDeltaX;
+    if (axis == 0)
+        return;
+    [self.window makeFirstResponder:self.owner.root.wave];
     self.owner->editor.adjustGain((e.hasPreciseScrollingDeltas ? axis
                                    : axis > 0                  ? 1
                                    : axis < 0                  ? -1
@@ -509,6 +661,9 @@ struct ParallelPreviewMeter {
     [self.owner refresh];
 }
 - (void)mouseDown:(NSEvent *)e {
+    if (![self.owner canEdit])
+        return;
+    [self.window makeFirstResponder:self.owner.root.wave];
     self.lastY = e.locationInWindow.y;
 }
 - (void)mouseDragged:(NSEvent *)e {
@@ -644,17 +799,19 @@ struct ParallelPreviewMeter {
     int lanes = self.overview ? 1 : d.channels;
     double height = (bottom - top) / lanes;
     for (int c = 0; c < lanes; ++c) {
-        double y = top + c * height, center = y + height / 2,
-               amp = height * .39 * (self.overview ? 1 : a.scale);
+        double y = top + c * height, center = y + height / 2;
+        // +/-1 (0 dBFS) reaches the drawable lane edges at 1x, with only a 4pt inset.
+        double fullScale = std::max(1., height / 2 - 4),
+               amp = fullScale * (self.overview ? 1 : a.scale);
         line(NSMakePoint(left, center), NSMakePoint(right, center), color(1, 1, 1, .12));
         if (!self.overview) {
             label(d.channels == 1 ? @"MONO"
                   : c             ? @"R"
                                   : @"L",
                   NSMakePoint(12, y + 12), 11, color(1, 1, 1, .6), YES);
-            for (double v : {.5, -.5}) {
-                double gy = center - v * height * .39;
-                label([NSString stringWithFormat:@"%.0f", 20 * log10(.5 / a.scale)],
+            for (double v : {1., .5, -.5, -1.}) {
+                double gy = center - v * fullScale;
+                label([NSString stringWithFormat:@"%.0f", 20 * log10(std::abs(v) / a.scale)],
                       NSMakePoint(12, gy - 5), 9, color(1, 1, 1, .25), YES);
                 line(NSMakePoint(left, gy), NSMakePoint(right, gy), color(1, 1, 1, .035));
             }
@@ -753,11 +910,16 @@ struct ParallelPreviewMeter {
 - (void)resetCursorRects {
     [super resetCursorRects];
     if (!self.overview) {
-        [self addCursorRect:self.bounds cursor:NSCursor.crosshairCursor];
-        [self addCursorRect:self.knob.frame cursor:NSCursor.resizeUpDownCursor];
+        [self addCursorRect:self.bounds cursor:NSCursor.IBeamCursor];
+        if (!self.knob.hidden)
+            [self addCursorRect:self.knob.frame cursor:NSCursor.resizeUpDownCursor];
     }
 }
 - (void)mouseDown:(NSEvent *)event {
+    if (event.modifierFlags & NSEventModifierFlagControl) {
+        [self rightMouseDown:event];
+        return;
+    }
     if (![self.owner canEdit] || !self.owner->editor.state.audio.frames())
         return;
     [self.window makeFirstResponder:self];
@@ -903,11 +1065,34 @@ struct ParallelPreviewMeter {
 - (void)rightMouseDown:(NSEvent *)e {
     if (![self.owner canEdit])
         return;
+    [self.window makeFirstResponder:self];
+    if (!self.owner->editor.state.selection.empty()) {
+        [NSMenu popUpContextMenu:[self selectionMenu] withEvent:e forView:self];
+        return;
+    }
     Frame f = [self frameAt:[self convertPoint:e.locationInWindow fromView:nil].x];
     [self.owner playFrom:f
                    range:{f, self.owner->editor.state.audio.frames()}
                 document:self.owner->editor.state.audio
                  preview:NO];
+}
+- (NSMenu *)selectionMenu {
+    NSMenu *menu = [NSMenu new];
+    for (NSArray *row in @[
+             @[ (self.owner.playing || self.owner.paused) ? @"停止试听" : @"试听选区", @30 ],
+             @[ @"剪切", @22 ], @[ @"复制", @23 ], @[ @"粘贴", @24 ], @[ @"删除音频选区", @26 ],
+             @[ @"保留选区（裁剪）", @27 ], @[ @"淡入", @40 ], @[ @"淡出", @41 ],
+             @[ @"归一化…", @42 ], @[ @"静音", @43 ], @[ @"倒放", @44 ], @[ @"反相", @45 ],
+             @[ @"执行转调…", @46 ], @[ @"分路处理…", @48 ], @[ @"清除选区", @75 ]
+         ]) {
+        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:row[0]
+                                                      action:@selector(command:)
+                                               keyEquivalent:@""];
+        item.tag = [row[1] integerValue];
+        item.target = self.owner;
+        [menu addItem:item];
+    }
+    return menu;
 }
 - (void)draggingSession:(NSDraggingSession *)s
            endedAtPoint:(NSPoint)p
@@ -976,10 +1161,12 @@ static NSComboBox *keyPicker(NSRect);
 // clang-format off
 #include "TransposePanel.inc"
 #include "AudioSettings.inc"
-#include "ParallelPanel.inc"
+#include "BranchWorkspace.inc"
 #include "ReferenceKeyboard.inc"
 #include "KeyTools.inc"
+#include "KeySidebar.inc"
 #include "Plugins.inc"
+#include "ImportUI.inc"
 // clang-format on
 
 @implementation SKApp
@@ -987,6 +1174,15 @@ static NSComboBox *keyPicker(NSRect);
     previousView = std::make_pair(editor.viewStart, editor.viewLength);
 }
 - (void)tabChanged:(id)sender {
+    [self.keyPiano releaseNote];
+    if (self.root.tabs.selectedSegment == 2) {
+        if (!self.analysingKeys) {
+            self.keyWindowField.doubleValue = editor.state.audio.keys.parameters.windowSeconds;
+            self.keyMinimumField.doubleValue = editor.state.audio.keys.parameters.minimumSeconds;
+        }
+        [self showKeyAnalysis];
+        return;
+    }
     [self.root.inspectorScroll.contentView scrollToPoint:NSZeroPoint];
     [self refresh];
     [self.window makeFirstResponder:self.root.wave];
@@ -1013,6 +1209,25 @@ static NSComboBox *keyPicker(NSRect);
     return !self.busy && !self.recording && !self.panelOpen;
 }
 - (void)refresh {
+    // A pending gain belongs BEFORE pitch/limiting, like the committed edit. Never
+    // amplify already-protected playback buffers after the limiter.
+    if (keyStream && (self.playing || self.paused) &&
+        playback.revision == editor.state.audio.revision &&
+        (keyGainDB != editor.pendingDB || keyGainFadeMS != editor.gainFadeMS ||
+         keyGainRange.begin != editor.state.selection.begin ||
+         keyGainRange.end != editor.state.selection.end)) {
+        Frame cursor = self.playhead;
+        Range range = playRange;
+        bool paused = self.paused, preview = self.previewing;
+        auto auditionOrigin = keyAuditionOrigin;
+        [self playFrom:cursor range:range document:playback preview:preview pendingKeys:YES];
+        keyAuditionOrigin = auditionOrigin;
+        if (paused) {
+            [self.player pause];
+            self.paused = YES;
+            self.playing = NO;
+        }
+    }
     [self updateKeyPanel];
     [self.root refresh];
     [self.window invalidateCursorRectsForView:self.root.keyLane];
@@ -1067,7 +1282,7 @@ static NSComboBox *keyPicker(NSRect);
         else
             path = std::filesystem::path(str(NSHomeDirectory())) /
                    "Library/Application Support/WaveStudio/使用建议.md";
-        notesStore = std::make_unique<Notes>(path, "0.13.0-cpp");
+        notesStore = std::make_unique<Notes>(path, "0.20.2-cpp");
     } catch (const std::exception &e) {
         self.status = ns(e.what());
     }
@@ -1084,10 +1299,21 @@ static NSComboBox *keyPicker(NSRect);
                                          if (!s || e.window != s.window || s.window.attachedSheet ||
                                              [s.window.firstResponder
                                                  isKindOfClass:NSTextView.class] ||
-                                             s.busy || s.panelOpen)
+                                             s.busy || (s.panelOpen && !s.branchWorkspace))
                                              return e;
                                          if (e.modifierFlags & NSEventModifierFlagCommand)
                                              return e;
+                                         if (s.branchWorkspace) {
+                                             NSInteger tag = e.keyCode == 49   ? 30
+                                                             : e.keyCode == 53 ? 31
+                                                             : e.keyCode == 43 ? 35
+                                                                               : -1;
+                                             if (tag < 0)
+                                                 return e;
+                                             if (!e.isARepeat)
+                                                 [s branchTransport:tag];
+                                             return nil;
+                                         }
                                          return [s handleKey:e] ? nil : e;
                                      }];
     self.clickMonitor = [NSEvent
@@ -1127,17 +1353,42 @@ static NSComboBox *keyPicker(NSRect);
     if (open != NSNotFound && open + 1 < args.count)
         [self loadURL:[NSURL fileURLWithPath:args[open + 1]]];
 #ifdef SK_UI_CHECKS
-    [NSTimer scheduledTimerWithTimeInterval:1
-                                    repeats:NO
-                                      block:^(NSTimer *t) {
-                                          if ([args containsObject:@"--feedback-checks"] ||
+    [NSTimer
+        scheduledTimerWithTimeInterval:1
+                               repeats:NO
+                                 block:^(NSTimer *t) {
+                                     if ([args containsObject:@"--key-target-controls-checks"])
+                                         [self runKeyTargetControlChecks];
+                                     else if ([args containsObject:@"--key-definition-checks"])
+                                         [self runKeyDefinitionChecks];
+                                     else if ([args containsObject:@"--mode-feedback-checks"])
+                                         [self runModeFeedbackChecks];
+                                     else if ([args containsObject:@"--branch-workspace-checks"])
+                                         [self runBranchWorkspaceChecks];
+                                     else if ([args containsObject:@"--peak-protection-checks"])
+                                         [self runPeakProtectionChecks];
+                                     else if ([args containsObject:@"--quick-tools-checks"])
+                                         [self runQuickToolsChecks];
+                                     else if ([args containsObject:@"--undo-shortcut-checks"])
+                                         [self runUndoShortcutChecks];
+                                     else if ([args containsObject:@"--wave-scale-checks"])
+                                         [self runWaveScaleChecks];
+                                     else if ([args containsObject:@"--key-streaming-checks"])
+                                         [self runKeyStreamingChecks];
+                                     else if ([args containsObject:@"--key-feedback-checks"])
+                                         [self runKeyFeedbackChecks];
+                                     else if ([args containsObject:@"--import-checks"])
+                                         [self runImportUIChecks];
+                                     else if ([args containsObject:@"--key-workflow-checks"])
+                                         [self runKeyWorkflowChecks];
+                                     else if ([args containsObject:@"--feedback-checks"] ||
                                               [args containsObject:@"--plugin-checks"])
-                                              [self runFeedbackChecks];
-                                          else if ([args containsObject:@"--notes-checks"])
-                                              [self runNotesChecks];
-                                          else
-                                              [self runUIChecks];
-                                      }];
+                                         [self runFeedbackChecks];
+                                     else if ([args containsObject:@"--notes-checks"])
+                                         [self runNotesChecks];
+                                     else
+                                         [self runUIChecks];
+                                 }];
     return;
 #endif
     if (self.renderPath)
@@ -1196,10 +1447,30 @@ static NSComboBox *keyPicker(NSRect);
     if (!editor.pendingDB || self.busy)
         return;
     try {
-        bool updatePlayback = !self.previewing && playback.revision == editor.state.audio.revision;
+        bool updatePlayback = (!self.previewing || keyPlaybackMode) &&
+                              playback.revision == editor.state.audio.revision;
+        bool restartKey = updatePlayback && keyStream && (self.playing || self.paused);
+        Frame cursor = self.playhead;
+        Range range = playRange;
+        bool paused = self.paused;
+        bool preview = self.previewing;
+        auto auditionOrigin = keyAuditionOrigin;
         editor.flushGain();
         if (updatePlayback)
             playback = editor.state.audio;
+        if (restartKey) {
+            [self playFrom:cursor
+                      range:range
+                   document:editor.state.audio
+                    preview:preview
+                pendingKeys:YES];
+            keyAuditionOrigin = auditionOrigin;
+            if (paused) {
+                [self.player pause];
+                self.paused = YES;
+                self.playing = NO;
+            }
+        }
         self.status = @"选区音量已应用 · 边界平滑衔接";
         [self refresh];
     } catch (const std::exception &e) {
@@ -1227,15 +1498,16 @@ static NSComboBox *keyPicker(NSRect);
     }
     NSAlert *a = [NSAlert new];
     a.messageText = @"当前音频有未保存的修改";
-    a.informativeText = source ? @"先写入原文件，再继续；也可以放弃本次修改。"
-                               : @"先保存为副本，再继续；也可以放弃本次修改。";
-    [a addButtonWithTitle:source ? @"写入并覆盖原文件" : @"保存为副本"];
+    BOOL canOverwrite = source && source->canOverwrite();
+    a.informativeText = canOverwrite ? @"先写入原文件，再继续；也可以放弃本次修改。"
+                                     : @"先保存为副本，再继续；也可以放弃本次修改。";
+    [a addButtonWithTitle:canOverwrite ? @"写入并覆盖原文件" : @"保存为副本"];
     [a addButtonWithTitle:@"取消"];
     [a addButtonWithTitle:@"放弃修改"];
     auto result = [a runModal];
     if (result == NSAlertFirstButtonReturn) {
         self.afterSave = next;
-        if (source)
+        if (canOverwrite)
             [self overwrite];
         else
             [self saveCopy];
@@ -1274,7 +1546,9 @@ static NSComboBox *keyPicker(NSRect);
     keyProgress.reset();
     self.analysingKeys = NO;
     selectedKeyID = 0;
-    [self.keyPanel close];
+    [self.keyTargetPopover close];
+    [self.keyCreatePopover close];
+    self.root.tabs.selectedSegment = 0;
     editor.load(Document());
     source.reset();
     previousView.reset();
@@ -1291,6 +1565,15 @@ static NSComboBox *keyPicker(NSRect);
     [self refresh];
 }
 - (void)loadURL:(NSURL *)url {
+    try {
+        if (needsImportWorker(str(url.path))) {
+            [self loadImportedURL:url];
+            return;
+        }
+    } catch (const std::exception &e) {
+        [self error:ns(e.what())];
+        return;
+    }
     [self stop];
     auto d = std::make_shared<Document>();
     auto src = std::make_shared<std::optional<Source>>();
@@ -1358,6 +1641,10 @@ static NSComboBox *keyPicker(NSRect);
 - (void)overwrite {
     if (![self canEdit] || !source || !editor.state.audio.frames())
         return;
+    if (!source->canOverwrite()) {
+        [self saveCopy];
+        return;
+    }
     [self flushGain];
     [self stop];
     auto d = editor.state.audio;
@@ -1390,9 +1677,10 @@ static NSComboBox *keyPicker(NSRect);
         return;
     [self flushGain];
     [self stop];
+    BOOL preferSource = source && writableEncoding(source->encoding);
     try {
         formats = copyFormats(editor.state.audio);
-        if (source)
+        if (preferSource)
             formats.insert(formats.begin(), source->encoding);
     } catch (const std::exception &e) {
         [self error:ns(e.what())];
@@ -1403,7 +1691,7 @@ static NSComboBox *keyPicker(NSRect);
     self.savePanel.canCreateDirectories = YES;
     self.savePanel.allowsOtherFileTypes = NO;
     self.savePanel.extensionHidden = NO;
-    self.previousExtension = ns(source ? source->encoding.extension() : "wav");
+    self.previousExtension = ns(preferSource ? source->encoding.extension() : "wav");
     self.savePanel.nameFieldStringValue = [[self.fileName.stringByDeletingPathExtension
         stringByAppendingString:@"-副本"] stringByAppendingPathExtension:self.previousExtension];
     if (source)
@@ -1417,11 +1705,11 @@ static NSComboBox *keyPicker(NSRect);
                                                    pullsDown:NO];
     for (size_t i = 0; i < formats.size(); ++i)
         [self.formatPicker
-            addItemWithTitle:(source && i == 0)
-                                 ? [@"与源文件相同 · "
+            addItemWithTitle:(preferSource && i == 0)
+                                 ? [(source->canOverwrite() ? @"与源文件相同 · " : @"内部原编码 · ")
                                        stringByAppendingString:ns(formats[i].label())]
                                  : ns(formats[i].label())];
-    if (!source)
+    if (!preferSource)
         [self.formatPicker selectItemAtIndex:1];
     self.formatPicker.target = self;
     self.formatPicker.action = @selector(formatChanged:);
@@ -1507,47 +1795,81 @@ static NSComboBox *keyPicker(NSRect);
         }];
 }
 - (void)stop {
+    auto returnCursor = keyAuditionOrigin;
+    keyAuditionOrigin.reset();
+    if (keyPlaybackCancellation)
+        keyPlaybackCancellation->store(true);
+    keyPlaybackCancellation.reset();
+    keyStream.reset();
+    keyRenderPending = keyPlaybackStarted = keyPlaybackMode = false;
+    keyPlaybackMeters.clear();
+    keyMeterFrames = 0;
     BOOL wasPreviewing = self.previewing;
-    BOOL wasParallel = bool(parallelPreview);
     ++generation;
     [self.player stop];
     [self.engine stop];
     self.playing = NO;
     self.paused = NO;
     self.previewing = NO;
-    parallelPreview.reset();
-    parallelMeters.clear();
-    if (wasParallel && self.parallelPanel) {
-        self.parallelStatus.stringValue = @"试听已停止 · 尚未应用";
-        [self refreshParallelMeters];
-    }
     if (wasPreviewing && self.pitchPanel) {
         self.pitchPreview.title = @"试听 5 秒";
         self.pitchStatus.stringValue = @"试听已停止 · 尚未应用，可调整后再次试听。";
     }
     outstanding = 0;
-    self.playhead = editor.state.selection.begin;
+    self.playhead = returnCursor.value_or(editor.state.selection.begin);
     meter[0] = meter[1] = 0;
 }
 - (void)playFrom:(Frame)start range:(Range)range document:(Document)document preview:(BOOL)preview {
+    [self playFrom:start
+              range:range
+           document:std::move(document)
+            preview:preview
+        pendingKeys:!preview];
+}
+- (void)playFrom:(Frame)start
+           range:(Range)range
+        document:(Document)document
+         preview:(BOOL)preview
+     pendingKeys:(BOOL)pendingKeys {
     [self beginPlayback:start
                   range:range
                document:std::move(document)
                 preview:preview
-              processor:nullptr];
+            pendingKeys:pendingKeys];
 }
 - (void)beginPlayback:(Frame)start
                 range:(Range)range
              document:(Document)document
               preview:(BOOL)preview
-            processor:(std::shared_ptr<ParallelProcessor>)processor {
-    if ((![self canEdit] &&
-         !(preview && (self.pitchPanel || self.parallelPanel) && !self.busy && !self.recording)) ||
+          pendingKeys:(BOOL)pendingKeys {
+    if ((![self canEdit] && !(preview && (self.pitchPanel || self.branchWorkspace) && !self.busy &&
+                              !self.recording)) ||
         range.empty() || start >= range.end)
         return;
     [self stop];
-    parallelPreview = std::move(processor);
     playback = std::move(document);
+    keyPlaybackMode = pendingKeys;
+    try {
+        if (pendingKeys) {
+            auto plan = pendingKeyPlan(playback);
+            if (std::any_of(plan.begin(), plan.end(), [](auto &op) { return op.semitones != 0; })) {
+                keyGainRange = editor.state.selection;
+                keyGainDB = playback.revision == editor.state.audio.revision ? editor.pendingDB : 0;
+                keyGainFadeMS = editor.gainFadeMS;
+                keyStream = std::make_shared<PitchStream>(playback, plan, keyGainRange, keyGainDB,
+                                                          keyGainFadeMS);
+                keyPlaybackCancellation = std::make_shared<std::atomic<bool>>(false);
+            }
+        }
+    } catch (const std::exception &e) {
+        [self stop];
+        [self error:ns(e.what())];
+        return;
+    }
+#ifdef SK_UI_CHECKS
+    keyScheduledSamples.clear();
+    keyRenderedOffMain = false;
+#endif
     playRange = range;
     scheduled = std::max(range.begin, start);
     origin = scheduled;
@@ -1574,10 +1896,18 @@ static NSComboBox *keyPicker(NSRect);
     self.player.volume = self.muted ? 0 : self.volume;
     self.playing = YES;
     [self fillPlayback];
-    [self.player play];
+    if (!keyStream && self.playing)
+        [self.player play];
+    if (keyStream)
+        self.status = @"实时预听移调 · 音频尚未修改";
     [self.root refreshTransport];
 }
+#include "KeyPlayback.inc"
 - (void)fillPlayback {
+    if (keyStream) {
+        [self fillKeyPlayback];
+        return;
+    }
     while (outstanding < 3) {
         if (scheduled >= playRange.end) {
             if (self.loop && !self.previewing)
@@ -1586,9 +1916,7 @@ static NSComboBox *keyPicker(NSRect);
                 break;
         }
         BOOL shortLoop = self.loop && !self.previewing && playRange.size() < 2048;
-        Frame count =
-            shortLoop ? 2048
-                      : std::min<Frame>(parallelPreview ? 512 : 2048, playRange.end - scheduled);
+        Frame count = shortLoop ? 2048 : std::min<Frame>(2048, playRange.end - scheduled);
         AVAudioFormat *format =
             [[AVAudioFormat alloc] initStandardFormatWithSampleRate:playback.rate
                                                            channels:playback.channels];
@@ -1599,28 +1927,14 @@ static NSComboBox *keyPicker(NSRect);
         for (int c = 0; c < playback.channels; ++c)
             std::fill(buffer.floatChannelData[c], buffer.floatChannelData[c] + buffer.frameLength,
                       0.f);
-        std::vector<float> values;
-        if (parallelPreview) {
-            try {
-                auto block = parallelPreview->render(count);
-                values = std::move(block.samples);
-                parallelMeters.push_back({scheduled,
-                                          scheduled + count,
-                                          block.reductionDB,
-                                          {block.peaks[0], block.peaks[1]}});
-            } catch (const std::exception &e) {
-                [self stop];
-                self.parallelStatus.stringValue = ns(e.what());
-                return;
-            }
-        } else
-            values = playback.samples(shortLoop ? playRange : Range{scheduled, scheduled + count});
+        auto values = playback.samples(shortLoop ? playRange : Range{scheduled, scheduled + count});
         for (Frame i = 0; i < count; ++i) {
             Frame f = shortLoop
                           ? playRange.begin + (scheduled - playRange.begin + i) % playRange.size()
                           : scheduled + i;
             size_t at = shortLoop ? size_t(f - playRange.begin) : size_t(i);
-            float g = !self.previewing && playback.revision == editor.state.audio.revision
+            float g = (!self.previewing || keyPlaybackMode) &&
+                              playback.revision == editor.state.audio.revision
                           ? gainMultiplier(f, editor.state.selection, editor.pendingDB,
                                            playback.rate, editor.gainFadeMS)
                           : 1;
@@ -1652,6 +1966,15 @@ static NSComboBox *keyPicker(NSRect);
     }
 }
 - (void)tick {
+    if (self.importing && importProgress) {
+        double progress = importProgress->load();
+        self.status = importCancellation && importCancellation->load()
+                          ? @"正在取消导入…"
+                          : [NSString stringWithFormat:@"正在导入音频… %.0f%%", progress * 100];
+        self.root.statusLabel.stringValue = self.status;
+        self.root.busyOverlay.importBar.doubleValue = progress * 100;
+        self.root.busyOverlay.needsDisplay = YES;
+    }
     [self updateReferenceAudio];
     [self updateKeyPanel];
     if (++routeCheckTicks >= 30) {
@@ -1704,17 +2027,17 @@ static NSComboBox *keyPicker(NSRect);
             } else
                 ranges.push_back(
                     {std::min(playRange.end, origin + lastMeterElapsed), self.playhead});
-            while (parallelMeters.size() > 1 && parallelMeters[1].begin <= self.playhead)
-                parallelMeters.pop_front();
+            while (keyPlaybackMeters.size() > 1 && keyPlaybackMeters[1].begin <= elapsed)
+                keyPlaybackMeters.pop_front();
             for (int c = 0; c < 2; ++c) {
                 float value = 0;
-                if (parallelPreview && !parallelMeters.empty())
-                    value = parallelMeters.front().peaks[c];
+                if (keyStream && !keyPlaybackMeters.empty())
+                    value = keyPlaybackMeters.front().peaks[c];
                 else if (c < playback.channels)
                     for (auto r : ranges) {
                         if (r.empty())
                             continue;
-                        if (!self.previewing && editor.pendingDB != 0) {
+                        if ((!self.previewing || keyPlaybackMode) && editor.pendingDB != 0) {
                             auto values = playback.samples(r);
                             for (Frame f = r.begin; f < r.end; ++f)
                                 value = std::max(
@@ -1913,7 +2236,7 @@ static NSComboBox *keyPicker(NSRect);
         v.layer.borderColor = color(1, 1, 1, .18).CGColor;
         v.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         self.notesOverlay = v;
-        NSTextField *title = field(@"使用建议 · v0.13.0", 17);
+        NSTextField *title = field(@"使用建议 · v0.20.2", 17);
         title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         title.frame = NSMakeRect(16, 412, 578, 24);
         [v addSubview:title];
@@ -1949,7 +2272,7 @@ static NSComboBox *keyPicker(NSRect);
         [self.notesText setAccessibilityLabel:@"使用建议正文"];
         scroll.documentView = self.notesText;
         [v addSubview:scroll];
-        self.notesStatus = field(@"已保存 · v0.13.0", 11);
+        self.notesStatus = field(@"已保存 · v0.20.2", 11);
         self.notesStatus.textColor = NSColor.secondaryLabelColor;
         self.notesStatus.frame = NSMakeRect(16, 16, 470, 20);
         [v addSubview:self.notesStatus];
@@ -1998,6 +2321,19 @@ static NSComboBox *keyPicker(NSRect);
 }
 - (void)command:(id)sender {
     NSInteger tag = [sender isKindOfClass:NSNumber.class] ? [sender integerValue] : [sender tag];
+    if (self.branchWorkspace) {
+        if (tag == 30 || tag == 31 || tag == 35 || tag == 37) {
+            [self branchTransport:tag];
+            return;
+        }
+        if (tag == 14 || tag == 15 || tag == 16) {
+            if (!self.branchBusy) {
+                self.branchSaveTag = tag;
+                [self renderBranchesApply:YES];
+            }
+            return;
+        }
+    }
     if (tag == 80) {
         self.muted = !self.muted;
         self.player.volume = self.muted ? 0 : self.volume;
@@ -2041,7 +2377,7 @@ static NSComboBox *keyPicker(NSRect);
     if (tag == 1) {
         [NSApp orderFrontStandardAboutPanelWithOptions:@{
             NSAboutPanelOptionApplicationName : @"声刻 C++",
-            NSAboutPanelOptionApplicationVersion : @"0.13.0 开发预览"
+            NSAboutPanelOptionApplicationVersion : @"0.20.2 开发预览"
         }];
         return;
     }
@@ -2060,7 +2396,10 @@ static NSComboBox *keyPicker(NSRect);
         case 12: {
             [self confirmDiscard:^{
                 NSOpenPanel *p = [NSOpenPanel openPanel];
-                p.allowedContentTypes = @[ UTTypeAudio ];
+                p.allowedContentTypes = @[
+                    UTTypeAudio,
+                    [UTType typeWithIdentifier:@"local.shengke.encrypted-audio"] ?: UTTypeData
+                ];
                 p.allowsMultipleSelection = NO;
                 self.panelOpen = YES;
                 [p beginSheetModalForWindow:self.window
@@ -2112,6 +2451,13 @@ static NSComboBox *keyPicker(NSRect);
             [self select:{0, editor.state.audio.frames()}];
             return;
         case 26:
+            if (self.window.firstResponder == self.root.keyLane) {
+                if (selectedKeyID) {
+                    targetKeyID = selectedKeyID;
+                    [self deleteSelectedKeyRegion:nil];
+                }
+                return;
+            }
             [self editWith:[](Editor &e) { e.remove(); }];
             return;
         case 27:
@@ -2141,7 +2487,8 @@ static NSComboBox *keyPicker(NSRect);
                 self.playing = NO;
                 self.paused = YES;
             } else if (self.paused) {
-                [self.player play];
+                if (!keyStream || keyPlaybackStarted)
+                    [self.player play];
                 self.playing = YES;
                 self.paused = NO;
             }
@@ -2161,9 +2508,12 @@ static NSComboBox *keyPicker(NSRect);
             Frame p = self.playhead;
             Document doc = playback;
             Range range = playRange;
+            bool pendingKeys = keyPlaybackMode;
+            auto auditionOrigin = keyAuditionOrigin;
             self.loop = !self.loop;
             if (active) {
-                [self playFrom:p range:range document:doc preview:preview];
+                [self playFrom:p range:range document:doc preview:preview pendingKeys:pendingKeys];
+                keyAuditionOrigin = auditionOrigin;
                 if (wasPaused) {
                     [self.player pause];
                     self.playing = NO;
@@ -2334,8 +2684,9 @@ static NSComboBox *keyPicker(NSRect);
                 @"显示选区两端，E 恢复上一视图。\n工具 → "
                 @"识别调性（Key）：调整秒数后应用，点击区间确认。"
                 @"\n工具 → 执行转调：选区/整曲、目标 Key 或半音，试听后执行。"
-                @"\n工具 → 分路处理：A 原声 / B 压缩，大旋钮混合，试听后应用。"
-                @"\n插件菜单查看本机 AU/VST 清单。\n工作流菜单已预留入口。右上角 ! 记录使用建议。";
+                @"\n工具 → 分路处理：A 原声 / B、C 效果轨，Solo、Mute 与多点自动化，试听后应用。"
+                @"\n插件菜单查看本机 AU/VST 清单；分路 B、C 轨可插入 "
+                @"AU/VST3。\n工作流菜单已预留入口。右上角 ! 记录使用建议。";
             [a runModal];
             break;
         }
@@ -2528,8 +2879,10 @@ static NSComboBox *keyPicker(NSRect);
              @[ @"删除选区", @"", @26 ], @[ @"裁剪至选区", @"t", @27 ], @[ @"插入静音…", @"", @28 ]
          ]) {
         NSMenuItem *i = [self item:p[0] key:p[1] tag:[p[2] integerValue]];
-        if (i.tag == 21)
+        if (i.tag == 21) {
+            i.keyEquivalent = @"Z";
             i.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+        }
         NSDictionary *selectors = @{
             @20 : @"undo:",
             @21 : @"redo:",
@@ -2559,9 +2912,8 @@ static NSComboBox *keyPicker(NSRect);
          ])
         [effects addItem:[self item:p[0] key:@"" tag:[p[1] integerValue]]];
     NSMenu *tools = menu(@"工具");
-    [tools addItem:[self item:@"识别调性（Key）…" key:@"" tag:47]];
-    [tools addItem:[self item:@"执行转调…" key:@"" tag:46]];
-    [tools addItem:[self item:@"分路处理…" key:@"" tag:48]];
+    for (NSDictionary *tool in quickToolCatalog())
+        [tools addItem:[self item:tool[@"title"] key:@"" tag:[tool[@"id"] integerValue]]];
     [menu(@"设置") addItem:[self item:@"音频设备与 I/O…" key:@"," tag:62]];
     self.pluginsMenu = menu(@"插件");
     [self refreshPlugins:nil];
@@ -2585,8 +2937,18 @@ static NSComboBox *keyPicker(NSRect);
     NSApp.mainMenu = bar;
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.tag == 15)
+        item.title = source && !source->canOverwrite() ? @"保存为副本…" : @"写入并覆盖原文件";
     if (item.action == @selector(showPluginList:))
         return YES;
+    if (self.branchWorkspace) {
+        if (item.tag == 30 || item.tag == 31)
+            return YES;
+        if (item.tag == 35 || item.tag == 37)
+            return !self.branchBusy;
+        if (item.tag == 14 || item.tag == 15 || item.tag == 16)
+            return !self.branchBusy && (item.tag == 16 || bool(source));
+    }
     if (item.tag == 17)
         return (NSApp.keyWindow && NSApp.keyWindow != self.window) ||
                ([self canEdit] && !self.activeDrags && (source || editor.state.audio.frames()));
@@ -2619,11 +2981,11 @@ static NSComboBox *keyPicker(NSRect);
     }
 }
 - (void)windowDidResignKey:(NSNotification *)notification {
-    if (notification.object == self.keyPanel)
+    if (notification.object == self.window)
         [self.keyPiano releaseNote];
 }
 - (void)windowWillClose:(NSNotification *)notification {
-    if (notification.object == self.keyPanel)
+    if (notification.object == self.window)
         [self.keyPiano releaseNote];
 }
 - (void)applicationDidResignActive:(NSNotification *)notification {
@@ -2671,6 +3033,8 @@ static NSComboBox *keyPicker(NSRect);
     return YES;
 }
 - (void)applicationWillTerminate:(NSNotification *)n {
+    [self cancelKeyCreationAnalysis];
+    source.reset();
     [self.timer invalidate];
     [self.keyPiano releaseNote];
     [self.referenceEngine stop];
@@ -2683,7 +3047,14 @@ static NSComboBox *keyPicker(NSRect);
 @end
 
 #ifdef SK_UI_CHECKS
+#include "BranchUIChecks.inc"
 #include "FeedbackChecks.inc"
+#include "ImportUIChecks.inc"
+#include "KeyDefinitionChecks.inc"
+#include "KeyFeedbackChecks.inc"
+#include "KeyStreamingChecks.inc"
+#include "KeyWorkflowChecks.inc"
+#include "ModeFeedbackChecks.inc"
 #include "NotesChecks.inc"
 #include "UIChecks.inc"
 #endif

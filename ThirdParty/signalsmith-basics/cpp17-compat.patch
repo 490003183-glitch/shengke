@@ -1,0 +1,49 @@
+--- a/include/stfx/stfx-library.h
++++ b/include/stfx/stfx-library.h
+@@ -364,19 +364,19 @@
+ 
+ 		// passes ownership of any meter values back to the audio thread
+ 		void wantsMeters(bool meters=true) {
+-			metersReady.clear();
++			metersReady.store(false);
+ 			if (meters) {
+-				metersRequested.test_and_set();
++				metersRequested.exchange(true);
+ 			} else {
+-				metersRequested.clear();
++				metersRequested.store(false);
+ 			}
+ 		}
+ 		// whether the meter values can be read
+ 		bool hasMeters() const {
+-			return metersReady.test();
++			return metersReady.load();
+ 		}
+ 	protected:
+-		std::atomic_flag metersRequested = ATOMIC_FLAG_INIT, metersReady = ATOMIC_FLAG_INIT;
++		std::atomic<bool> metersRequested{false}, metersReady{false};
+ 	};
+ 
+ 	/// Creates an effect class from an effect template, with optional extra config.
+@@ -542,7 +542,7 @@
+ 			};
+ 			Io io{inputs, outputs};
+ 			bool metersChecked = false;
+-			Block block(blockLength, fadeRatio, fadeRatioStep, justHadReset, this->metersRequested.test(), metersChecked);
++			Block block(blockLength, fadeRatio, fadeRatioStep, justHadReset, this->metersRequested.load(), metersChecked);
+ 			
+ 			((EffectClass *)this)->processSTFX(io, (const Config &)config, (const Block &)block);
+ 
+@@ -557,9 +557,9 @@
+ 			for (auto param : params.stepParams) param->_libEndBlock();
+ 			
+ 			// Meters are filled - pass ownership of meter values to the main thread
+-			if (this->metersRequested.test() && metersChecked) {
+-				this->metersRequested.clear();
+-				this->metersReady.test_and_set();
++			if (this->metersRequested.load() && metersChecked) {
++				this->metersRequested.store(false);
++				this->metersReady.exchange(true);
+ 			}
+ 		}
+ 	};

@@ -3,13 +3,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 check_scope="${1:-}"
 case "$check_scope" in
-  notes|feedback|plugins|all) ;;
-  *) printf 'Choose the related scope: notes, feedback, plugins, or explicitly all for the full suite.\n' >&2; exit 2 ;;
+  key-target-controls|key-definition|mode-feedback|branch-workspace|peak-protection|quick-tools|undo-shortcuts|wave-scale|key-streaming|key-feedback|import|notes|feedback|plugins|key-workflow|key-ui|all) ;;
+  *) printf 'Choose the related scope: peak-protection, quick-tools, undo-shortcuts, wave-scale, key-streaming, key-feedback, import, notes, feedback, plugins, key-workflow, key-ui, or explicitly all for the full suite.\n' >&2; exit 2 ;;
 esac
 ./scripts/build-lame.sh
+if [[ "$check_scope" == mode-feedback || "$check_scope" == branch-workspace || "$check_scope" == all ]]; then ./scripts/build-plugin-worker.sh; fi
+if [[ "$check_scope" == import ]]; then
+  if [[ $# -ne 2 || ! -d "$2" ]]; then printf 'Pass the fixture directory produced by check-import.sh.\n' >&2; exit 2; fi
+  ./scripts/build-import-worker.sh
+fi
 source ./scripts/qm-sources.sh
 xcrun clang++ -std=c++17 -O2 -fobjc-arc -DSK_UI_CHECKS -mmacosx-version-min=14.0 \
-  Cpp/Core.cpp Cpp/AudioFile.cpp Cpp/AudioDevices.cpp Cpp/PitchShift.cpp Cpp/KeyAnalysis.cpp Cpp/ParallelProcessing.cpp "${QM_SOURCES[@]}" .cpp-build/kiss_fft.o .cpp-build/kiss_fftr.o Cpp/App.mm \
+  Cpp/Core.cpp Cpp/EncryptedAudio.cpp Cpp/VorbisAudio.cpp Cpp/ImportProcess.cpp Cpp/AudioFile.cpp Cpp/AudioDevices.cpp Cpp/PitchShift.cpp Cpp/PeakProtection.cpp Cpp/KeyAnalysis.cpp Cpp/BranchGraph.cpp Cpp/PluginProcess.mm "${QM_SOURCES[@]}" .cpp-build/kiss_fft.o .cpp-build/kiss_fftr.o Cpp/App.mm \
   -IThirdParty/qm-dsp -IThirdParty/qm-dsp/ext/kissfft -IThirdParty/qm-dsp/ext/kissfft/tools -Dkiss_fft_scalar=double \
   -DSIGNALSMITH_USE_ACCELERATE -IThirdParty/signalsmith -framework Accelerate \
   -IThirdParty/lame/install/include -LThirdParty/lame/install/lib -lmp3lame \
@@ -17,6 +22,68 @@ xcrun clang++ -std=c++17 -O2 -fobjc-arc -DSK_UI_CHECKS -mmacosx-version-min=14.0
   -framework UniformTypeIdentifiers -Wl,-rpath,"$PWD/ThirdParty/lame/install/lib" \
   -o .cpp-build/UIChecks
 case "$check_scope" in
+  key-target-controls)
+    key_target_dir="$(mktemp -d "$PWD/.cpp-build/key-target-controls.XXXXXX")"
+    printf 'Key target control artifacts: %s\n' "$key_target_dir"
+    .cpp-build/UIChecks --key-target-controls-checks --render-preview "$key_target_dir/ui-checked.png"
+    ;;
+  key-definition)
+    key_definition_dir="$(mktemp -d "$PWD/.cpp-build/key-definition.XXXXXX")"
+    printf 'Key definition artifacts: %s\n' "$key_definition_dir"
+    .cpp-build/UIChecks --key-definition-checks --render-preview "$key_definition_dir/ui-checked.png"
+    ;;
+  mode-feedback)
+    mode_dir="$(mktemp -d "$PWD/.cpp-build/mode-feedback.XXXXXX")"
+    printf 'Mode feedback artifacts: %s\n' "$mode_dir"
+    .cpp-build/UIChecks --mode-feedback-checks --render-preview "$mode_dir/ui-checked.png"
+    ;;
+  branch-workspace)
+    branch_ui_dir="$(mktemp -d "$PWD/.cpp-build/branch-ui.XXXXXX")"
+    printf 'Branch UI artifacts: %s\n' "$branch_ui_dir"
+    .cpp-build/UIChecks --branch-workspace-checks --render-preview "$branch_ui_dir/ui-checked.png"
+    ;;
+  peak-protection)
+    peak_ui_dir="$(mktemp -d "$PWD/.cpp-build/peak-ui.XXXXXX")"
+    printf 'Peak UI artifacts: %s\n' "$peak_ui_dir"
+    .cpp-build/UIChecks --peak-protection-checks --render-preview "$peak_ui_dir/ui-checked.png"
+    ;;
+  quick-tools)
+    quick_check_dir="$(mktemp -d "$PWD/.cpp-build/quick-tools.XXXXXX")"
+    printf 'Quick tools artifacts: %s\n' "$quick_check_dir"
+    .cpp-build/UIChecks --quick-tools-checks --render-preview "$quick_check_dir/ui-checked.png"
+    ;;
+  undo-shortcuts)
+    undo_check_dir="$(mktemp -d "$PWD/.cpp-build/undo-shortcuts.XXXXXX")"
+    printf 'Undo shortcut artifacts: %s\n' "$undo_check_dir"
+    .cpp-build/UIChecks --undo-shortcut-checks --render-preview "$undo_check_dir/ui-checked.png"
+    ;;
+  wave-scale)
+    wave_check_dir="$(mktemp -d "$PWD/.cpp-build/wave-scale.XXXXXX")"
+    printf 'Wave display artifacts: %s\n' "$wave_check_dir"
+    .cpp-build/UIChecks --wave-scale-checks --render-preview "$wave_check_dir/ui-checked.png"
+    ;;
+  key-streaming)
+    key_stream_dir="$(mktemp -d "$PWD/.cpp-build/key-streaming.XXXXXX")"
+    printf 'Streaming check artifacts: %s\n' "$key_stream_dir"
+    .cpp-build/UIChecks --key-streaming-checks "${@:2}" --render-preview "$key_stream_dir/ui-checked.png"
+    ;;
+  import)
+    import_check_dir="$(mktemp -d "$PWD/.cpp-build/import-ui.XXXXXX")"
+    printf "Focused import UI artifacts: %s\n" "$import_check_dir"
+    DYLD_LIBRARY_PATH="$PWD/ThirdParty/lame/install/lib" .cpp-build/UIChecks --import-checks --import-fixtures "$2" --render-preview "$import_check_dir/ui-checked.png"
+    ;;
+  key-feedback)
+    key_feedback_dir="$(mktemp -d "$PWD/.cpp-build/key-feedback.XXXXXX")"
+    printf "Focused Key feedback artifacts: %s\n" "$key_feedback_dir"
+    .cpp-build/UIChecks --key-feedback-checks "${@:2}" --render-preview "$key_feedback_dir/ui-checked.png"
+    ;;
+  key-workflow|key-ui)
+    key_check_dir="$(mktemp -d "$PWD/.cpp-build/key-workflow.XXXXXX")"
+    printf 'Focused check artifacts: %s\n' "$key_check_dir"
+    key_flags=(--key-workflow-checks)
+    if [[ "$check_scope" == key-ui ]]; then key_flags+=(--key-ui-only); fi
+    .cpp-build/UIChecks "${key_flags[@]}" --render-preview "$key_check_dir/ui-checked.png"
+    ;;
   notes)
     notes_check_dir="$(mktemp -d "$PWD/.cpp-build/notes-checks.XXXXXX")"
     printf 'Focused check artifacts: %s\n' "$notes_check_dir"

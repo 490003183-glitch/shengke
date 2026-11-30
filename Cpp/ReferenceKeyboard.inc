@@ -112,7 +112,7 @@ static NSString *referenceNoteName(NSInteger note) {
 
 @implementation SKApp (ReferenceKeyboard)
 - (BOOL)pressReferenceNote:(NSInteger)note {
-    if (note < 0 || note > 11 || ![self canEdit] || !self.keyPanel.visible)
+    if (note < 0 || note > 11 || ![self canEdit] || ![self keyInspectorVisible])
         return NO;
     try {
         @try {
@@ -180,7 +180,7 @@ static NSString *referenceNoteName(NSInteger note) {
     if (!referenceTone || !self.referenceEngine.running)
         return;
     referenceTone->level(self.muted ? 0 : self.volume);
-    if (!self.keyPanel.visible || !NSApp.active || ![self canEdit])
+    if (![self keyInspectorVisible] || !NSApp.active || ![self canEdit])
         [self.keyPiano releaseNote];
     if (referenceTone->note() < 0) {
         if (++referenceIdleTicks > 8)

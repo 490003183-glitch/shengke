@@ -1,0 +1,9 @@
+{
+  "repository": "https://github.com/nothings/stb",
+  "commit": "033efa1bcb750136ac98e997d53833b758e0089b",
+  "license": "MIT (selected alternative A)",
+  "sha256": {
+    "stb_vorbis.c": "97a8febc738e6a29fafc8d8bc557c7f17ad3db7ba6544485f59395cc6008b764",
+    "LICENSE": "eb36e45c704dd0b59730115523e089b051852625b4db0a6fe76c991900af20e7"
+  }
+}

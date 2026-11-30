@@ -1,4 +1,5 @@
 #include "AudioFile.hpp"
+#include "EncryptedAudio.hpp"
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -64,6 +65,8 @@ static AudioStreamBasicDescription floatFormat(double rate, int channels) {
 }
 std::string Encoding::extension() const {
     switch (container) {
+    case oggContainer:
+        return "ogg";
     case kAudioFileWAVEType:
         return "wav";
     case kAudioFileAIFFType:
@@ -85,6 +88,8 @@ std::string Encoding::extension() const {
     }
 }
 std::string Encoding::label() const {
+    if (container == oggContainer)
+        return "Ogg Vorbis";
     std::string e = extension();
     for (char &c : e)
         c = toupper(c);
@@ -139,6 +144,8 @@ Encoding Encoding::compressed(double rate, int ch, AudioFormatID codec) {
     return e;
 }
 Encoding Encoding::inspect(const std::filesystem::path &p) {
+    if (isOggFile(p))
+        return inspectVorbis(p);
     URL url(p);
     AudioHandle f;
     check(AudioFileOpenURL(url.value, kAudioFileReadPermission, 0, &f.value), "无法读取音频格式");
@@ -176,6 +183,22 @@ Source::Source(std::filesystem::path p) : path(std::filesystem::canonical(p)) {
     encoding = Encoding::inspect(path);
     assertUnchanged();
 }
+Source::Source(std::filesystem::path p, Encoding e, std::string wrapper,
+               std::shared_ptr<ImportFiles> files)
+    : path(std::filesystem::canonical(p)), encoding(e), encryptedFormat(std::move(wrapper)),
+      importFiles(std::move(files)) {
+    if (stat(path.c_str(), &snapshot) || !S_ISREG(snapshot.st_mode))
+        throw std::runtime_error("源文件不可读。");
+}
+bool writableEncoding(const Encoding &e) {
+    return e.container != oggContainer;
+}
+bool Source::canOverwrite() const {
+    return encryptedFormat.empty() && writableEncoding(encoding) && !encryptedExtension(path);
+}
+std::string Source::label() const {
+    return encryptedFormat.empty() ? encoding.label() : encryptedFormat + " → " + encoding.label();
+}
 void Source::assertUnchanged() const {
     struct stat now{};
     if (stat(path.c_str(), &now) || now.st_ino != snapshot.st_ino ||
@@ -184,7 +207,10 @@ void Source::assertUnchanged() const {
         now.st_mtimespec.tv_nsec != snapshot.st_mtimespec.tv_nsec)
         throw std::runtime_error("源文件在外部已修改，未覆盖也未删除。请保存为副本。");
 }
-Document readAudio(const std::filesystem::path &p) {
+Document readAudio(const std::filesystem::path &p, const std::function<void(double)> &progress,
+                   uint64_t maxPCMBytes) {
+    if (isOggFile(p))
+        return readVorbis(p, progress, maxPCMBytes);
     URL url(p);
     ExtHandle file;
     check(ExtAudioFileOpenURL(url.value, &file.value), "无法打开音频");
@@ -204,6 +230,8 @@ Document readAudio(const std::filesystem::path &p) {
           "无法读取音频长度");
     if (length <= 0 || length > INT64_MAX / 16)
         throw std::runtime_error("音频为空或过长。");
+    if (uint64_t(length) > maxPCMBytes / (format.mChannelsPerFrame * sizeof(float)))
+        throw std::runtime_error("导入音频过长：解码后的音频超过当前 2 GB 内存上限。");
     std::vector<float> samples;
     samples.reserve(size_t(length) * format.mChannelsPerFrame);
     std::vector<float> block(16384 * format.mChannelsPerFrame);
@@ -217,6 +245,8 @@ Document readAudio(const std::filesystem::path &p) {
             throw std::runtime_error("音频数据不完整。");
         samples.insert(samples.end(), block.begin(),
                        block.begin() + count * format.mChannelsPerFrame);
+        if (progress)
+            progress(double(samples.size() / format.mChannelsPerFrame) / length);
     }
     return Document::from(format.mSampleRate, format.mChannelsPerFrame, std::move(samples));
 }
@@ -326,6 +356,12 @@ static void mp3Write(const Document &d, const std::filesystem::path &p, const En
 }
 void writeAudio(const Document &d, const std::filesystem::path &destination, const Encoding &e,
                 const Source *source, bool exclusive) {
+    if (encryptedExtension(destination))
+        throw std::runtime_error("请使用普通音频扩展名；不能把音频写入 NCM/QMC 等加密格式文件。");
+    if (!writableEncoding(e))
+        throw std::runtime_error("该内部音频格式仅支持读取，请选择 WAV、FLAC 或其他可写格式。");
+    if (source && !source->canOverwrite())
+        throw std::runtime_error("加密或只读来源不能覆盖，请保存为副本。");
     if (d.frames() <= 0 || d.rate != e.format.mSampleRate ||
         d.channels != int(e.format.mChannelsPerFrame))
         throw std::runtime_error("音频为空，或采样率/声道不匹配。");

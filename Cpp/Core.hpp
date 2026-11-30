@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -65,17 +66,23 @@ struct MusicalKey {
 struct KeyParameters {
     double windowSeconds = 15, minimumSeconds = 15;
 };
+struct KeyTarget {
+    int numberedTonic = -1; // >=0: target 1=; otherwise a relative semitone shift.
+    double semitones = 0;
+};
 struct KeyRegion {
     Range range;
     MusicalKey key;
     double confidence = 0; // Heuristic separation of QM profiles, not a calibrated probability.
     bool confirmed = false;
     uint64_t id = 0;
+    std::optional<KeyTarget> target;
 };
 struct KeyMap {
     KeyParameters parameters;
     std::vector<KeyRegion> regions;
     bool analysed = false, stale = false;
+    std::vector<Range> excluded; // Explicitly deleted recognition regions, never pitch processed.
 };
 struct Document {
     double rate = 48000;

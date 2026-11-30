@@ -18,6 +18,18 @@
 				<string>public.audio</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>加密音乐（仅导入）</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>local.shengke.encrypted-audio</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
 	<string>ShengkeCPP</string>
@@ -30,9 +42,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.13.0</string>
+	<string>0.20.2</string>
 	<key>CFBundleVersion</key>
-	<string>17</string>
+	<string>29</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSHighResolutionCapable</key>
@@ -41,5 +53,77 @@
 	<string>用于录制你选择的音频输入，并在本地编辑和保存。</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>加密音乐</string>
+			<key>UTTypeIdentifier</key>
+			<string>local.shengke.encrypted-audio</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>ncm</string>
+					<string>qmc0</string>
+					<string>qmc2</string>
+					<string>qmc3</string>
+					<string>qmcflac</string>
+					<string>qmcogg</string>
+					<string>qmcra</string>
+					<string>qmc6</string>
+					<string>qmc8</string>
+					<string>mflac</string>
+					<string>mflac0</string>
+					<string>mflac1</string>
+					<string>mgg</string>
+					<string>mgg0</string>
+					<string>mgg1</string>
+					<string>mggl</string>
+					<string>kwm</string>
+					<string>kgm</string>
+					<string>kgma</string>
+					<string>vpr</string>
+					<string>moo</string>
+					<string>tm0</string>
+					<string>tm2</string>
+					<string>joox</string>
+					<string>xm</string>
+					<string>x2m</string>
+					<string>x3m</string>
+					<string>mg3d</string>
+					<string>qmc4</string>
+					<string>mflac2</string>
+					<string>mflac3</string>
+					<string>mflac4</string>
+					<string>mflac5</string>
+					<string>mgg2</string>
+					<string>mgg3</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.audio</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Ogg Vorbis 音频</string>
+			<key>UTTypeIdentifier</key>
+			<string>org.xiph.ogg</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>ogg</string>
+					<string>oga</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>

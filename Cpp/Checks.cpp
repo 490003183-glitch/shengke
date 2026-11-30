@@ -3,7 +3,6 @@
 #include "Core.hpp"
 #include "KeyAnalysis.hpp"
 #include "KeyFixtures.hpp"
-#include "ParallelProcessing.hpp"
 #include "PitchShift.hpp"
 #include "ReferenceTone.hpp"
 #include <Accelerate/Accelerate.h>
@@ -264,7 +263,6 @@ int main() {
     });
 #include "DeviceGainChecks.inc"
 #include "KeyChecks.inc"
-#include "ParallelChecks.inc"
 #include "PitchChecks.inc"
 #include "ReferenceToneChecks.inc"
     std::filesystem::remove_all(folder);

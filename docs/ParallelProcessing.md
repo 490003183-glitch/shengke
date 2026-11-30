@@ -1,25 +1,38 @@
-# Parallel processing in 0.9.0
+# 三轨分路处理（0.20.0）
 
-`Cpp/ParallelProcessing.*` contains the audio-independent parameter schema, streaming processor and offline apply operation. `Cpp/ParallelPanel.inc` supplies the native panel and controls. The code is original C++17 / Objective-C++; no new runtime dependency or plugin SDK is introduced.
+原双路压缩器与大旋钮面板已退役，不再编译。C++17的BranchGraph定义三轨、串联插入和自动化；Objective-C++的BranchWorkspace提供原生轨道头和曲线。A取原声，B/C取相同音频分别处理，各轨音量之后按Solo/Mute求和。默认A为0 dB，B/C为0 dB且Mute；不自动归一化或插入限制器。
 
-## DSP choices
+## 主窗口模式
 
-The B branch is a linked-stereo, feedforward peak compressor. Its quadratic soft knee and attack/release envelope use standard compressor building blocks described by [Giannoulis, Massberg and Reiss, JAES 2012](https://joshreiss.github.io/documents/2012/GiannoulisMassbergReiss-dynamicrangecompression-JAES2012.pdf). This is an independent implementation, not a copy of the paper's companion code or an emulation of a named hardware model.
+分路直接替换主窗口中部编辑区域，保留文件名、三个保存动作、使用建议和底部电平、监听、播放控制，不另开sheet或浮窗。小窗口滚动轨道，参数和应用/取消保持可见，切入时显示A轨。空格播放/停止，逗号暂停/继续，回到开头指当前处理范围起点。分路预听当前为单次，录音和循环在此模式禁用。
 
-The detector takes the largest absolute channel sample, computes positive reduction in dB and follows it with separate one-pole attack/release coefficients. Time values are 1/e time constants. A fixed 3 ms lookahead is compensated by evaluating the sidechain ahead of the output source frame; both A and B use the same original frame. The initial lookahead is warmed before the first audible frame, preceding selection audio conditions the envelope, and the file tail is zero-padded only for the detector. No output samples are inserted or dropped.
+应用并返回将结果提交后回到普通波形；取消并返回终止后台任务，不改音频。直接保存会先完成同一分路应用再调用原有保存动作，失败不进入保存；取消文件保存框保留已应用的编辑。源文件覆盖限制不变。
 
-The mix is `((1-mix) * A + mix * B) * outputGain`. Make-up gain belongs only to B. Parameter and audition changes use 20 ms ramps; the audio detector continues running during A-only monitoring, so changing to B does not reset the envelope. The preview queues three 512-frame buffers and remains at the same position during A/B/mix switches. Displayed reduction and output peaks follow the audible buffer, rather than the unprocessed source.
+## 自动化及时间
 
-Internal selection boundaries blend to the source over up to 15 ms with complementary cosine weights; short ranges shorten the fades. Offline apply and streamed preview use the same processor and boundary calculation. There is no automatic loudness matching, clipping limiter, external sidechain or separate per-channel compressor. A/B audition uses the shared output control; applying always uses the configured mix, independently of the last audition button.
+- 音量范围−∞到+18 dB。−96为界面内部的负无穷哨兵，实际乘数为0；−96至−90间向真静音连续过渡。
+- 节点以当前处理片段的整数帧保存，界面显示原音频秒数。插入排序、同帧替换、拖动邻点限位；没有节点时使用基值，端点外保持最近节点。
+- 音量逐样本按dB线性插值。AU参数每16样本设置，兼容不支持ramp的AU；VST3发送sample-offset参数队列，每16样本及块末取点。枚举值离散，不宣称所有插件均按样本精确响应。
+- 当前是手绘/数值编辑自动化，没有Touch/Write/Latch录制。统一参数编辑器使用插件公开参数，尚无厂商自定义界面、预设/IR文件加载或完整私有状态编辑。
 
-## Future effects and workflows
+## 插件进程
 
-`ParallelSettings.effect` is a stable effect ID. Only `compressor` is accepted now; unknown IDs fail rather than silently using the wrong processor. The effect selector explicitly reserves a disabled future entry.
+ShengkePlugin只在用户显式插入时加载插件。主程序只扫描元数据，读取参数和渲染在独立进程执行，JSON配置和浮点PCM保存在0700唯一临时目录；成功、错误和取消均清理。超时/异常退出不替换当前文档，取消终止子进程且过期结果不能提交。普通插件进程不具备安全沙箱保证；隔离主要用于保护编辑进程不随插件崩溃。
 
-`encodeParallel` / `decodeParallel` round-trip schema version 1, effect ID, six compressor parameters, mix and output level. The data contains no audio, filename or current selection. A future workflow can serialize that map and apply it to the then-current selection/full audio. Workflow storage, naming and execution UI are not enabled in this release.
+支持本机架构的AU效果器和VST3效果器；VST3工厂内多个Audio Module Class可选。VST2只列清单；不提供MIDI/乐器、侧链、多主输出或自定义目录管理。要求主输入/输出与文档单/双声道匹配；插件加载失败明确报告，不当作旁通成功。
 
-## Validation
+每个插入先应用初始参数，再读取延迟；处理补齐延迟尾部并移除延迟，之后才送下一个插入，三轨对齐且总帧数不变。动态改变延迟时失败并保留当前音频，暂不重建动态延迟图。尾响限于原处理区间，不延长歌曲。混合结果再按原规则与原声做内部15 ms互补余弦边缘过渡，范围外原样。修改参数后需要重新准备试听；不是连续播放中即时热替换插件的引擎。
 
-Automated checks cover compression curves, knee continuity, compensated impulse/tail alignment, first-frame lookahead, mono/stereo at 44.1/48/96 kHz, linear 0/50/100% mix, output gain, stereo relationships, sample-identical streaming/offline output, smoothing, selection edges, single undo/redo, WAV24 readback, cancellation and parameter round-tripping/rejection.
+## 事务与保存
 
-Native checks exercise the menu, target range, real wheel events including AppKit's Shift-to-horizontal conversion, the actual player, uninterrupted A/B switching, reduction meter, independent output, explicit apply, dry no-op, cancellation and one-step undo. Listening is muted during automated UI checks. Musical sound quality and prolonged playback on every supported Mac are not certified by these checks.
+后台返回完整且有限的浮点结果后，主程序才生成Document并一次提交。试听走既有AVAudioEngine，不提交；应用、边缘和混合一起撤销/重做。相同输出不新增历史。取消不动当前音频，源文件仍由原有三个保存动作管理。配置JSON version2记录轨道、插入及所有公开参数曲线，尚无保存为一键工作流的UI。
+
+## 依赖与验证
+
+VST3接口取自Steinberg官方3.8.1，commit 4f547e8e102b47de4a8b8aaf343c73b700786372，MIT。只纳入使用接口及递归依赖、FUnknown/UString实现；未修改SDK算法，末尾空行规范为单个换行。版本、哈希和许可证见ThirdParty/vst3。AU使用系统AudioToolbox。
+
+官方接口依据：[VST3参数通信](https://steinbergmedia.github.io/vst3_dev_portal/pages/FAQ/Communication.html)、[ProcessData](https://steinbergmedia.github.io/vst3_doc/vstinterfaces/structSteinberg_1_1Vst_1_1ProcessData.html)、[Apple参数调度](https://developer.apple.com/documentation/audiotoolbox/audiounitscheduleparameters(_:_:_:))。
+
+0.19.0历史音频16项和原生UI37项通过，包括真实Apple Dynamics Processor与本机FabFilter Pro-Q 4的处理和自动化；后者不是源码依赖，不随应用分发，缺失时对应检查明确跳过。测试使用合成音频、隔离设置、静音监听，检查客观信号而非真实歌曲听感。任意其他AU/VST3、授权界面、动态延迟和硬件组合未全面实测；旧双路压缩器测试作为历史证据保留在本地记录，不再作为当前功能。
+
+0.20.0仅检查空白Key创建及主窗口模式关联交互，未重复上述插件/DSP矩阵；当前记录见VERIFICATION。

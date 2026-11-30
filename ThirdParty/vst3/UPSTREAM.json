@@ -1,0 +1,39 @@
+{
+  "version": "3.8.1",
+  "commit": "4f547e8e102b47de4a8b8aaf343c73b700786372",
+  "source": "https://github.com/steinbergmedia/vst3_pluginterfaces",
+  "license": "MIT",
+  "changes": [
+    "Selected host interfaces plus transitive headers and FUnknown/UString implementation; final blank lines normalized to one newline. No API/implementation edits."
+  ],
+  "sha256": {
+    "pluginterfaces/LICENSE.txt": "56d1e35acda82a313f2c7cfa07cfb26ac022f70ca79890ace01f32451fc3971f",
+    "pluginterfaces/base/conststringtable.h": "a61d51baad1f99ce26cb624c4abf9127bb0813b3d4759147b3da03b3ef489710",
+    "pluginterfaces/base/falignpop.h": "c612b740f92c0d7426723af12d09083f26009e40a7cafe985801e6f3f706b60b",
+    "pluginterfaces/base/falignpush.h": "464d603bf4ece2d09e0f59a6830eac2d34c2cd66ad42a872831c5f30ae86675b",
+    "pluginterfaces/base/fplatform.h": "436bc9370183fe97c7bef6bd50edd77fd03c4dd900c036bb0a6c4f714a4e36f1",
+    "pluginterfaces/base/fstrdefs.h": "c13810a921cfba8a2f20531b60b831f17e67c978ac368b7c2060ef976f5cd18e",
+    "pluginterfaces/base/ftypes.h": "2a9273012944c30ff6bf2975066057cdba39464afffdc5d65a9bff5cd6264fd9",
+    "pluginterfaces/base/funknown.cpp": "387d49c2b711aa1ad58c7a911992333e3a86f6fb709ba70cec85a95766a9e766",
+    "pluginterfaces/base/funknown.h": "e0d9609224fe15491c9ccd1463d964c303f1d5a6149fabf849e87f2c14be1951",
+    "pluginterfaces/base/ibstream.h": "9530d37a36ceab42f7b03771f78337d5892e3328e805a9ff4e219409a1766c1e",
+    "pluginterfaces/base/ipluginbase.h": "e10e9a4b9b0811c392af5758542e1f72875b56ebe7e1673d5075bc1160d9fd0b",
+    "pluginterfaces/base/smartpointer.h": "f690163a2d5fa71e76cce1909ae719561031b897f79342ddf38190b2ed9613b3",
+    "pluginterfaces/base/ustring.cpp": "df5f579d3baef86ad8ce94e3e266b2b253d6999e4157698f1601a049096f3681",
+    "pluginterfaces/base/ustring.h": "6bf846f939a0a944576e543b2455e9153fad616f781d26673f4eed14d03ae844",
+    "pluginterfaces/vst/ivstattributes.h": "61b70959f234145033c986847e1bdd45c45a8f244c927b2eb48d838c2e6054b3",
+    "pluginterfaces/vst/ivstaudioprocessor.h": "6289b19c8300fb381da7688414fae52d5ca139371f910830532204b860bd6549",
+    "pluginterfaces/vst/ivstcomponent.h": "cc587e34c009388d4187948c14a651df1481a01920abe895023094ca5b13faee",
+    "pluginterfaces/vst/ivsteditcontroller.h": "a1aba69d8d411fdae6f7bee422fa9eb747a312a9fb517ff3436ee06d45a4e051",
+    "pluginterfaces/vst/ivstevents.h": "3650f62d7152a4e5e8b4912c95d28a55a265da08c04b0a347e4132a8d5c8134d",
+    "pluginterfaces/vst/ivsthostapplication.h": "b7ef5b02f24c103e952e18b3e974e97b3c23d19c870a46c7c3aad36af8832332",
+    "pluginterfaces/vst/ivstmessage.h": "cbd141fbd77264fa623b8de43aff795059599ead17c70a0ac4349c9647b42b64",
+    "pluginterfaces/vst/ivstnoteexpression.h": "18efe1d025e3c10c9e062e9b53fa1726198e77b9eaba1819ae78e6cead1a4ccd",
+    "pluginterfaces/vst/ivstparameterchanges.h": "4f177d8f9e207fc4f247fde5aebfbdf863d02bced08a6c2d21d759f043eea3dd",
+    "pluginterfaces/vst/ivstprocesscontext.h": "51ca6f48b56f5f57cde4b03a6923689cf6a5c412c9ea7941fc04f934df9a4c0d",
+    "pluginterfaces/vst/vstpresetkeys.h": "95f1ec6fb881669ac309116a7d952f49beebb11c707469873434a0643b7961e4",
+    "pluginterfaces/vst/vstpshpack4.h": "b3f7b437dba9075c76bf0c6311b2ef008a3a8c4e2f22e616da64c4d5444685a3",
+    "pluginterfaces/vst/vstspeaker.h": "f7942918bc52e78c2f061f77d2d28761f8a7b38a364cc3985bc22da21c8418d4",
+    "pluginterfaces/vst/vsttypes.h": "46594b67f42c9c61f37c64846719549e983962854a363725cf98268d34f2d1e2"
+  }
+}

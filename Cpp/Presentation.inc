@@ -259,17 +259,29 @@ static void plain(NSButton *button, NSString *name) {
         self.spinner.style = NSProgressIndicatorStyleSpinning;
         self.spinner.controlSize = NSControlSizeLarge;
         [self addSubview:self.spinner];
+        self.importBar = [[NSProgressIndicator alloc] initWithFrame:NSZeroRect];
+        self.importBar.indeterminate = NO;
+        self.importBar.minValue = 0;
+        self.importBar.maxValue = 100;
+        [self addSubview:self.importBar];
+        self.cancelImport =
+            [NSButton buttonWithTitle:@"取消导入" target:nil action:@selector(cancelMusicImport:)];
+        [self addSubview:self.cancelImport];
     }
     return self;
 }
 - (void)layout {
     [super layout];
     self.spinner.frame = NSMakeRect(NSMidX(self.bounds) - 16, NSMidY(self.bounds) - 34, 32, 32);
+    self.importBar.frame = NSMakeRect(NSMidX(self.bounds) - 130, NSMidY(self.bounds) + 43, 260, 8);
+    self.cancelImport.frame =
+        NSMakeRect(NSMidX(self.bounds) - 55, NSMidY(self.bounds) + 65, 110, 28);
 }
 - (void)drawRect:(NSRect)r {
     [color(0, 0, 0, .32) setFill];
     fill(self.bounds);
-    NSRect card = NSMakeRect(NSMidX(self.bounds) - 150, NSMidY(self.bounds) - 65, 300, 130);
+    NSRect card = NSMakeRect(NSMidX(self.bounds) - 150, NSMidY(self.bounds) - 65, 300,
+                             self.owner.importing ? 175 : 130);
     [panelColor() setFill];
     [[NSBezierPath bezierPathWithRoundedRect:card xRadius:14 yRadius:14] fill];
     textIn(self.owner.status ?: @"正在处理…",
@@ -279,6 +291,7 @@ static void plain(NSButton *button, NSString *name) {
 - (void)mouseDown:(NSEvent *)e {
 }
 @end
+#include "QuickTools.inc"
 @implementation SKRoot
 - (BOOL)isFlipped {
     return YES;
@@ -325,6 +338,9 @@ static void plain(NSButton *button, NSString *name) {
         self.notes.toolTip = @"使用建议 · 关闭即保存";
         [self.notes setAccessibilityLabel:@"使用建议"];
         [self addSubview:self.notes];
+        self.quickTools = [[SKQuickTools alloc] initWithFrame:NSZeroRect];
+        self.quickTools.owner = owner;
+        [self addSubview:self.quickTools];
         self.toolButtons = [NSMutableArray array];
         for (NSArray *p in @[
                  @[ @"撤销", @20, @"arrow.uturn.backward" ],
@@ -368,10 +384,11 @@ static void plain(NSButton *button, NSString *name) {
         ((SKActionButton *)self.transportButtons[1]).symbolSize = 17;
         ((SKActionButton *)self.transportButtons[3]).symbolSize = 23;
         ((SKActionButton *)self.transportButtons[3]).tint = NSColor.systemRedColor;
-        self.tabs = [NSSegmentedControl segmentedControlWithLabels:@[ @"选区与处理", @"标记 · 0" ]
-                                                      trackingMode:NSSegmentSwitchTrackingSelectOne
-                                                            target:owner
-                                                            action:@selector(tabChanged:)];
+        self.tabs =
+            [NSSegmentedControl segmentedControlWithLabels:@[ @"选区", @"标记 · 0", @"Key 识别" ]
+                                              trackingMode:NSSegmentSwitchTrackingSelectOne
+                                                    target:owner
+                                                    action:@selector(tabChanged:)];
         self.tabs.selectedSegment = 0;
         self.tabs.segmentStyle = NSSegmentStyleRounded;
         [self.tabs setAccessibilityLabel:@"编辑面板"];
@@ -482,8 +499,13 @@ static void plain(NSButton *button, NSString *name) {
     [super layout];
     double w = self.bounds.size.width, h = self.bounds.size.height, side = w - 280, t = h - 118;
     double x = w - 548;
-    self.fileLabel.frame = NSMakeRect(196, 21, std::max(70., x - 210), 21);
-    self.formatLabel.frame = NSMakeRect(196, 44, std::max(70., x - 210), 19);
+    double quickWidth = self.quickTools.buttons.count * 50 + 30;
+    double fileWidth = std::clamp(x - 196 - quickWidth - 36, 100., 360.);
+    self.fileLabel.frame = NSMakeRect(196, 21, fileWidth, 21);
+    self.formatLabel.frame = NSMakeRect(196, 44, fileWidth, 19);
+    double quickStart = NSMaxX(self.fileLabel.frame) + 20;
+    self.quickTools.frame = NSMakeRect(
+        quickStart + std::max(0., (x - 12 - quickStart - quickWidth) / 2), 9, quickWidth, 56);
     double widths[] = {156, 112, 202};
     for (int i = 0; i < 3; ++i) {
         self.saveButtons[i].frame = NSMakeRect(x, 25, widths[i], 25);
@@ -507,6 +529,8 @@ static void plain(NSButton *button, NSString *name) {
     BOOL showKeys =
         has && (self.owner->editor.state.audio.keys.analysed || self.owner.analysingKeys);
     self.keyLane.hidden = !showKeys;
+    self.keyExecute.hidden = !showKeys;
+    self.keyExecute.frame = NSMakeRect(side - 136, 142, 120, 26);
     self.keyLane.frame = NSMakeRect(0, 236, side, 34);
     double waveTop = has ? (showKeys ? 270 : 236) : 138;
     self.wave.frame = NSMakeRect(0, waveTop, side, std::max(100., t - waveTop - (has ? 40 : 0)));
@@ -517,6 +541,12 @@ static void plain(NSButton *button, NSString *name) {
     self.amplitude.frame = NSMakeRect(side - 91, t - 32, 82, 23);
     self.tabs.frame = NSMakeRect(side + 14, 150, 252, 25);
     self.inspectorScroll.frame = NSMakeRect(side, 186, 280, t - 186);
+    NSView *inspector = self.tabs.selectedSegment == 2 ? self.owner.keyInspector : self.inspector;
+    if (inspector && self.inspectorScroll.documentView != inspector) {
+        self.inspectorScroll.documentView = inspector;
+        [self.inspectorScroll.contentView scrollToPoint:NSZeroPoint];
+    }
+    self.owner.keyInspector.frame = NSMakeRect(0, 0, 280, std::max(690., t - 186));
     self.inspector.frame = NSMakeRect(
         0, 0, 280,
         std::max(t - 186, self.tabs.selectedSegment == 0
@@ -534,6 +564,18 @@ static void plain(NSButton *button, NSString *name) {
     self.statusLabel.frame = NSMakeRect(30, h - 24, w - 250, 20);
     self.formatStatus.frame = NSMakeRect(w - 212, h - 24, 194, 20);
     self.busyOverlay.frame = self.bounds;
+    BOOL branching = self.owner.branchWorkspace != nil;
+    for (NSView *view in @[ self.wave, self.tabs, self.inspectorScroll ])
+        view.hidden = branching;
+    for (NSView *view in self.toolButtons)
+        view.hidden = branching;
+    if (branching) {
+        self.overview.hidden = self.keyLane.hidden = self.keyExecute.hidden = YES;
+        self.follow.hidden = self.amplitude.hidden = YES;
+        for (int i = 0; i < 4; ++i)
+            self.editButtons[i].hidden = YES;
+        self.owner.branchWorkspace.frame = NSMakeRect(0, 74, w, t - 74);
+    }
     [self.wave updateKnob];
 }
 - (void)drawRect:(NSRect)r {
@@ -572,8 +614,9 @@ static void plain(NSButton *button, NSString *name) {
            NSTextAlignmentRight);
     if (self.owner->editor.state.audio.frames()) {
         label(@"全局总览", NSMakePoint(18, 149), 11, secondary());
-        textIn(@"滚轮随指针缩放 · 旋钮调音量 · 选区拖出 WAV", NSMakeRect(150, 149, side - 168, 18),
-               11, secondary(), NO, NO, NSTextAlignmentRight);
+        textIn(@"滚轮随指针缩放 · 旋钮调音量 · 选区拖出 WAV",
+               NSMakeRect(150, 149, side - (self.keyExecute.hidden ? 168 : 296), 18), 11,
+               secondary(), NO, NO, NSTextAlignmentRight);
         line(NSMakePoint(0, 235), NSMakePoint(side, 235), color(1, 1, 1, .07));
     }
     for (double y : {74., 137., t, h - 30})
@@ -621,11 +664,19 @@ static void plain(NSButton *button, NSString *name) {
         self.keyLane = [[SKKeyLane alloc] initWithFrame:NSZeroRect];
         self.keyLane.owner = self.owner;
         [self addSubview:self.keyLane positioned:NSWindowBelow relativeTo:self.busyOverlay];
+        self.keyExecute = button(self.owner, @"执行移调", 0);
+        self.keyExecute.action = @selector(executeKeyTargets:);
+        [self addSubview:self.keyExecute positioned:NSWindowBelow relativeTo:self.busyOverlay];
     }
+    self.keyExecute.enabled = [self.owner canEdit] && !self.owner.analysingKeys &&
+                              std::any_of(self.owner->editor.state.audio.keys.regions.begin(),
+                                          self.owner->editor.state.audio.keys.regions.end(),
+                                          [](auto &r) { return bool(r.target); });
     self.keyLane.needsDisplay = YES;
     self.fileLabel.stringValue = self.owner.fileName;
-    NSString *codec =
-        self.owner->source ? ns(self.owner->source->encoding.label()) : @"WAV · 24-bit";
+    self.fileLabel.toolTip = self.owner.fileName;
+    [self.quickTools refresh];
+    NSString *codec = self.owner->source ? ns(self.owner->source->label()) : @"WAV · 24-bit";
     self.formatLabel.stringValue =
         a.state.audio.frames()
             ? [NSString stringWithFormat:@"%@ · %@", ns(timeText(a.state.audio.seconds())), codec]
@@ -636,8 +687,16 @@ static void plain(NSButton *button, NSString *name) {
                                    a.state.audio.channels == 2 ? @"立体声" : @"单声道"];
     BOOL enabled = [self.owner canEdit], has = a.state.audio.frames() > 0,
          selected = !a.state.selection.empty();
-    for (NSButton *b in self.saveButtons)
-        b.enabled = enabled && has && (b.tag == 16 || bool(self.owner->source));
+    BOOL branchReady = self.owner.branchWorkspace && !self.owner.branchBusy;
+    for (NSButton *b in self.saveButtons) {
+        b.enabled = (enabled || branchReady) && has && (b.tag == 16 || bool(self.owner->source));
+        if (b.tag == 15) {
+            b.enabled = b.enabled && self.owner->source->canOverwrite();
+            b.toolTip = self.owner->source && !self.owner->source->canOverwrite()
+                            ? @"此来源仅用于导入，请保存为副本；⌘S 同样打开副本保存框。"
+                            : @"写入并覆盖原文件";
+        }
+    }
     for (NSButton *b in self.toolButtons) {
         b.enabled = enabled && has;
         if (b.tag == 20)
@@ -680,6 +739,12 @@ static void plain(NSButton *button, NSString *name) {
     self.needsLayout = YES;
     [self.wave updateKnob];
     self.busyOverlay.hidden = !self.owner.busy;
+    self.busyOverlay.importBar.hidden = !self.owner.importing;
+    self.busyOverlay.cancelImport.hidden = !self.owner.importing;
+    self.busyOverlay.cancelImport.target = self.owner;
+    self.busyOverlay.cancelImport.enabled = self.owner.importing &&
+                                            self.owner->importCancellation &&
+                                            !self.owner->importCancellation->load();
     if (self.owner.busy)
         [self.busyOverlay.spinner startAnimation:nil];
     else
@@ -704,17 +769,24 @@ static void plain(NSButton *button, NSString *name) {
                                                : [@"停止 · " stringByAppendingString:scope];
     self.playState.textColor = o.previewing ? mint() : secondary();
     SKActionButton *play = (SKActionButton *)self.transportButtons[1];
-    play.symbol = o.playing || o.paused ? @"stop.fill" : @"play.fill";
-    play.enabled = [o canEdit] && o->editor.state.audio.frames() > 0;
+    BOOL branching = o.branchWorkspace != nil;
+    BOOL transport = [o canEdit] || (branching && !o.branchBusy);
+    play.symbol =
+        o.playing || o.paused || (branching && o.branchBusy) ? @"stop.fill" : @"play.fill";
+    play.enabled = ([o canEdit] || branching) && o->editor.state.audio.frames() > 0;
     [play setAccessibilityLabel:o.playing || o.paused ? @"停止播放" : @"播放"];
     SKActionButton *pause = (SKActionButton *)self.transportButtons[2];
-    pause.enabled = (o.playing || o.paused) && [o canEdit];
+    pause.enabled = (o.playing || o.paused) && transport;
     pause.tint = o.paused ? mint() : color(1, 1, 1, .85);
     SKActionButton *record = (SKActionButton *)self.transportButtons[3];
     record.enabled = !o.busy && !o.panelOpen;
     record.symbol = o.recording ? @"stop.circle.fill" : @"record.circle";
     ((SKActionButton *)self.transportButtons[4]).tint = o.loop ? mint() : secondary();
-    self.transportButtons[4].enabled = [o canEdit] && o->editor.state.audio.frames();
+    self.transportButtons[0].enabled = transport && o->editor.state.audio.frames();
+    self.transportButtons[4].enabled = !branching && transport && o->editor.state.audio.frames();
+    if (branching && !o.playing && !o.paused)
+        self.playState.stringValue =
+            o.branchBusy ? @"分路 · 正在准备，空格停止" : @"分路模式 · 空格试听混合";
     ((SKActionButton *)self.mute).symbol = o.muted ? @"speaker.slash.fill" : @"speaker.wave.2";
     self.monitorLabel.stringValue =
         o.muted        ? @"监听已静音"

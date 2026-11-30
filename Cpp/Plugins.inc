@@ -282,10 +282,10 @@ static void addPluginListEntry(SKApp *owner) {
                                                           keyEquivalent:@""];
                 refresh.target = self;
                 [self.pluginsMenu addItem:refresh];
-                [self.pluginsMenu
-                    addItem:[[NSMenuItem alloc] initWithTitle:@"已安装列表 · 暂不加载音频处理"
-                                                       action:nil
-                                                keyEquivalent:@""]];
+                [self.pluginsMenu addItem:[[NSMenuItem alloc]
+                                              initWithTitle:@"AU / VST3 可在分路处理的 B、C 轨插入"
+                                                     action:nil
+                                              keyEquivalent:@""]];
             });
         }
     });
@@ -296,10 +296,11 @@ static void addPluginListEntry(SKApp *owner) {
         return;
     NSAlert *a = [NSAlert new];
     a.messageText = row[@"name"];
-    a.informativeText = [NSString
-        stringWithFormat:@"%@ · %@\n%@\n%@\n\n当前提供已安装插件列表，尚未加载到音频处理链。",
-                         row[@"format"], row[@"version"], row[@"identifier"],
-                         [row[@"path"] length] ? row[@"path"] : @"系统注册的 Audio Unit"];
+    a.informativeText =
+        [NSString stringWithFormat:@"%@ · %@\n%@\n%@\n\nAU / VST3 音频效果器可在「分路处理」的 "
+                                   @"B、C 轨通过＋插入。VST2 当前仅列出。",
+                                   row[@"format"], row[@"version"], row[@"identifier"],
+                                   [row[@"path"] length] ? row[@"path"] : @"系统注册的 Audio Unit"];
     [a addButtonWithTitle:@"关闭"];
     if ([row[@"path"] length])
         [a addButtonWithTitle:@"在 Finder 中显示"];

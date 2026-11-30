@@ -1,0 +1,33 @@
+{
+  "basics": {
+    "version": "1.0.1",
+    "commit": "20b055640478c4afe58ac6f05ee6a75f064d9fcb",
+    "source": "https://github.com/Signalsmith-Audio/basics",
+    "license": "MIT; stfx-library.h retains its Boost notice"
+  },
+  "dsp": {
+    "commit": "89d19acd59e9decfe2c86d2af2bd8586c33ff3d1",
+    "source": "https://github.com/Signalsmith-Audio/dsp",
+    "license": "MIT"
+  },
+  "changes": [
+    "Only limiter and its transitive header dependencies vendored; internal whitespace retained, final blank lines normalised to one newline.",
+    "cpp17-compat.patch replaces C++20 atomic_flag test with equivalent C++17 atomic<bool> operations; no limiter DSP change."
+  ],
+  "sha256": {
+    "LICENSE.txt": "b81eab3abab58e20eb74c74e70b8f3cbf7160ae3b3f1951b8f5e6692b52d10b5",
+    "README.md": "3cb20a630f6ddaaeea75beeb24f0b505b868a3df4858ffe0d323de68cdf6ee84",
+    "SUPPORT.txt": "cb757d5a257445402fd041661266b526e136d73e3db171b4008b41f22724d13b",
+    "cpp17-compat.patch": "12423ec405bca5c2155e44bbfb521809f76c0f90a5b17655852134cdc0c915a8",
+    "include/signalsmith-basics/limiter.h": "05fa1132a327874e5de9763ab1fa530fc9b4ae84288a55b231ab8bb33794f7ca",
+    "include/stfx/LICENSE-Boost.txt": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+    "include/stfx/stfx-library.h": "821095b6eb2c94346b1bca0884207400eb62c8b5d3baceb91dcc0b0f98b145f0",
+    "modules/dsp/LICENSE.txt": "9893cd55f64a11261f50360668dea194240e35170603e610ebad5670442dc612",
+    "modules/dsp/common.h": "de042e021bddeeff508f162c98982e649233de648ffaf899afd8aff11d53821b",
+    "modules/dsp/delay.h": "8404c2f3ece11314933d560a8fc6fd9c3220e2308492912b02ac6d1e834af24c",
+    "modules/dsp/envelopes.h": "168403fcc3c94e6655e84f9e9d2e374e627f7283e2c9cdf62361833322268e11",
+    "modules/dsp/fft.h": "79852e30a1145584d0ca976fc16673a99c99bb9ef9ae59e0a293e2756342f3f5",
+    "modules/dsp/perf.h": "8d8dcad667c4955da42468f55d13a854a14541bc68121a4ebd09a08cdb6e3814",
+    "modules/dsp/windows.h": "e1ef72403301aed069f3d523cfde058e155f9c4054e4d19cbcefb38223ecbf3c"
+  }
+}

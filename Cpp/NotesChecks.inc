@@ -110,13 +110,14 @@
         check(editor.state.audio.keys.analysed &&
                   editor.state.audio.keys.parameters.minimumSeconds == 15,
               "first analysis actually applies the 15 second minimum");
-        snapshot(self.keyPanel.contentView, @"key-defaults-15s.png");
-        [self.keyPanel makeFirstResponder:nil];
+        snapshot(self.keyInspector, @"key-defaults-15s.png");
+        [self.window makeFirstResponder:nil];
         self.keyWindowField.stringValue = @"12";
         self.keyMinimumField.stringValue = @"7";
         [self applyKeyAnalysis:nil];
         waitKey();
-        [self.keyPanel close];
+        self.root.tabs.selectedSegment = 0;
+        [self tabChanged:nil];
         [self showKeyAnalysis];
         check(self.keyWindowField.doubleValue == 12 && self.keyMinimumField.doubleValue == 7,
               "reopening preserves explicitly applied parameters");

@@ -1,0 +1,16 @@
+{
+  "repository": "https://github.com/Feng11z/unlock-music",
+  "commit": "57f59543db33fa35efd368e2f86ca33c87b40203",
+  "license": "MIT; TEA port also retains Go BSD-3-Clause notice",
+  "selected_reference_sha256": {
+    "reference/src/decrypt/ncm.ts": "99ad197e41e330840a857bca5962965042e821a8884d908f4858e33c9bf4c6fb",
+    "reference/src/decrypt/qmc_key.ts": "0b0a12298ce113ea496da7d300df3715efd04c33a9a00410a18f6b699b39c1a1",
+    "reference/src/decrypt/qmc_cipher.ts": "9990367c30df08a061198e5338ad964fccd2a53cc480db01fce411c02c19b46b",
+    "reference/src/decrypt/kwm.ts": "0b1c3455f4a54258f12ea49dafcea4d2967e4c37cfc6aa2a09f817a27ce7165d",
+    "reference/src/utils/tea.ts": "1802010e3bbaec46a49449ab4582052f8bc3fc67332934500fd886c728689ea9",
+    "LICENSE": "cb07bef1320f583f5c9da936b21843f8720fc9c5c39372c8e90b7f306e29b035",
+    "reference/src/decrypt/qmc.ts": "613d5a679b432244b7a8202a058b2706539e7fc84f7b76e161e3d8190b855dd1",
+    "LICENSE-Go": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+  },
+  "implementation": "Decrypt.hpp is a bounded C++ adaptation; no JS runtime or online service"
+}
