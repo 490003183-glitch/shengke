@@ -4,6 +4,12 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 
 声刻是一款 Mac 单文件音频编辑器。编辑、文件读写、调性识别与转调使用 C++17，原生窗口、菜单、拖放和播放录音通过 Objective-C++ 连接 macOS；新应用不编译 Swift。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
 
+![声刻 0.20.2 完整应用窗口：双声道波形、编辑工具、选区处理和播放控制](docs/images/shengke-0.20.2-editor.jpg)
+
+实际运行界面：上方为全曲总览，中间为左右声道波形，右侧可精确设置选区并处理音频，底部提供试听和电平显示。
+
+[下载 macOS 安装包（Apple Silicon，macOS 14+）](https://github.com/490003183-glitch/shengke/releases/tag/v0.20.2)
+
 Key块右键的目标框提供独立半音数值框和−／＋按钮，每次调整1半音，同步显示目标调号。点击「设置目标」确认，再统一「执行移调」；数字偏移保留跨八度数值。
 
 `main` 为唯一现行实现，应用名为「声刻 C++」。Swift 源码、测试和构建入口已退役；历史版本可通过 Git 历史查阅。

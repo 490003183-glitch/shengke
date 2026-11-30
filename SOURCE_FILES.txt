@@ -182,6 +182,7 @@ docs/EncryptedImport.md
 docs/ParallelProcessing.md
 docs/PitchPeakProtection.md
 docs/VERIFICATION.md
+docs/images/shengke-0.20.2-editor.jpg
 docs/使用说明.md
 scripts/build-cpp.sh
 scripts/build-import-worker.sh
