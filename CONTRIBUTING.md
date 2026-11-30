@@ -1,14 +1,16 @@
 # Contributing
 
-Shengke is a native macOS editor for one audio file at a time. Keep the workflow direct: open a file from Finder, edit, listen and save. The three primary file actions remain overwrite in the source encoding, save a copy in the source encoding, and replace the source with WAV after successful verification.
+Shengke is a native macOS editor for one audio file at a time. Keep the workflow direct: open a file from Finder, edit, listen and save. The three primary file actions remain overwrite in the source encoding, save a copy with a format selector (source encoding by default), and replace the source with WAV after successful verification.
 
 ## Development
 
 1. Install Xcode or Apple Command Line Tools and Python 3.
-2. Run `./scripts/build-lame.sh` before compiling Swift targets.
-3. Run `./scripts/build-app.sh` to create the locally signed app in `dist/`.
-4. Run `swift run --build-system native CoreChecks` for audio and persistence checks.
-5. Run `swift run --build-system native WorkflowChecks` on a Mac with an available audio output device. It exercises the actual playback engine with monitoring muted.
+2. Run `./scripts/build-cpp.sh` to build the C++17 / Objective-C++ preview.
+3. Run `./scripts/check-cpp.sh` for audio and file safety checks.
+4. Run `./scripts/check-cpp-ui.sh` in a local graphical session with an available output device. It drives only this application's own objects and event queue, with monitoring muted and isolated usage notes.
+5. Format C++ sources with ClangFormat using `Cpp/.clang-format`.
+
+The `cpp-migration` branch keeps the prior Swift implementation for comparison. Do not treat historical Swift test results as evidence for the C++ version.
 
 Use generated test signals or files you are permitted to share. Do not submit personal recordings, application usage notes, credentials, absolute home-directory paths, build caches or reference manuals.
 

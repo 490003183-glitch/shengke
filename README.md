@@ -1,12 +1,14 @@
 # 声刻 · Shengke
 
-Native macOS audio editor built with SwiftUI, AppKit and AVFoundation. Open a file, edit its waveform, listen and save. **Version 0.5.1 — development preview.**
+Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.6.0 — C++ development preview.**
 
-声刻是一款 Swift 原生 Mac 单文件音频编辑器。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
+声刻是一款 Mac 单文件音频编辑器。本分支将编辑与文件读写迁移到 C++17，原生窗口、菜单、拖放和播放录音通过 Objective-C++ 连接 macOS；新应用不编译 Swift。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
+
+此预览位于 `cpp-migration` 分支，应用名为「声刻 C++」。原 Swift 版 0.5.1 的源码和构建入口保留，便于对照。
 
 ## 使用方式
 
-在 Finder 右键音频 →「打开方式」→「声刻」，或将文件拖入窗口 / Dock 图标。顶部保留三个文件动作：
+在 Finder 右键音频 →「打开方式」→「声刻 C++」，或将文件拖入窗口 / Dock 图标。顶部保留三个文件动作：
 
 1. **写入并覆盖原文件**（⌘S）：按源文件编码保存完整编辑结果。
 2. **保存为副本**（⇧⌘S）：在保存窗口选择格式，默认与源文件相同；支持 WAV 16/24/32-bit float、AIFF 24-bit、FLAC、ALAC、AAC 和 MP3。保留采样率/声道，源文件不变。
@@ -23,32 +25,32 @@ Native macOS audio editor built with SwiftUI, AppKit and AVFoundation. Open a fi
 - 选区中上方的小旋钮用滚轮调音量，点击别处完成；边界以约 15 ms 平滑衔接，整次调节可一次撤销。
 - 空格播放/停止；P 或逗号暂停/继续；Shift＋空格从光标到末尾。
 - 淡入淡出、峰值归一化及预听、静音、倒放、反相和本次编辑内的临时标记。
-- 双击标题栏最大化/还原；左右声道峰值、监听音量与静音。
+- 双击标题栏最大化/还原；左右声道峰值、监听音量。
 - 右上角「！」记录使用建议，自动保存到 `~/Library/Application Support/WaveStudio/使用建议.md`。升级只更新版本号，保留旧建议；拖入 Markdown 可追加正文。该文件不随源码发布，也不会自动上传。
 
 [详细使用说明](docs/使用说明.md) · [验证范围与已知限制](docs/VERIFICATION.md) · [参与开发](CONTRIBUTING.md)
 
-## 构建
+## 构建 C++ 版
 
-需要 macOS、Xcode 或 Apple Command Line Tools、Python 3。部署目标为 macOS 14；实际验证环境是 Apple Silicon / macOS 27.2.1 / Swift 6.4.2，其他组合尚未逐一验证。
+需要 macOS、Xcode 或 Apple Command Line Tools、Python 3。使用系统 Clang 和 Apple SDK，无需 CMake、Qt 或 Swift。部署目标 macOS 14；本机验证为 Apple Silicon / macOS 27.2.1。
 
 ```sh
-git clone https://github.com/490003183-glitch/shengke.git
+git clone --branch cpp-migration https://github.com/490003183-glitch/shengke.git
 cd shengke
-./scripts/build-app.sh
+./scripts/build-cpp.sh
+./scripts/check-cpp.sh
 ```
 
-构建输出为 `dist/声刻.app`，使用本机 ad-hoc 签名，未经过 Apple 公证。LAME 3.100 的原始源码压缩包随仓库提供；首次构建校验 SHA-256、应用随附补丁并编译动态库，无需外装系统编解码器。
-
-单独运行检查前先构建 LAME：
+构建输出 `dist/声刻 C++.app`，本机 ad-hoc 签名，未经过 Apple 公证。LAME 3.100 原始源码、许可和补丁随仓库提供，首次自动校验并构建；动态库随应用打包。
 
 ```sh
-./scripts/build-lame.sh
-swift run --build-system native CoreChecks
-swift run --build-system native WorkflowChecks
+# 需本机图形会话和可用音频输出；监听静音，使用合成信号和隔离建议文件。
+./scripts/check-cpp-ui.sh
+# 可选：直接显示可试听的合成示例。
+'dist/声刻 C++.app/Contents/MacOS/ShengkeCPP' --demo
 ```
 
-`WorkflowChecks` 使用实际播放引擎并将监听静音，需要可用的系统音频输出设备。CI 只运行应用构建与核心检查，设备/GUI 交互需在本机验证。SwiftPM native 后端已被标记弃用，未来工具链升级时需复核构建选项。
+CI 构建 C++ 应用、运行核心检查及签名验证，不执行设备或图形会话测试。原 Swift 版仍可用 `./scripts/build-app.sh` 构建，其历史检查见验证记录。
 
 ## 当前限制
 
@@ -56,17 +58,19 @@ swift run --build-system native WorkflowChecks
 - MP3/AAC 保存会重新编码；VBR 按原平均码率处理，不重现原编码器全部参数。
 - **尚不保留原标签、封面、BWF 信息或文件内标记。** 源编码保存不等于元数据保真。
 - 选区、缩放、撤销和临时标记只在本次编辑有效；无崩溃恢复。
-- 跨窗口拖放的 Finder 落盘尚未完成 GUI 验收，文件承诺写入回调和输出格式/淡化已通过自动检查。
+- 跨窗口拖放的 Finder 落盘尚未完成 GUI 验收，输出格式/淡化已通过 C++ 自动检查。
 - 真实设备录音、主观音质和无缝循环未验收；多文档、独立声道编辑、跨格式粘贴、设备选择、EQ、压缩、变调变速、AU 插件尚未完成。
-- 早期 60 分钟合成立体声测试峰值 RSS 约 1.33 GiB，大文件内存仍需优化。
+- C++ 预览将解码样本保存在内存，共享片段用于撤销；长文件内存尚未专项测量，不沿用 Swift 版的性能结论。
 
 ## 源码结构
 
 | 路径 | 内容 |
 | --- | --- |
-| `Sources/AudioCore/` | PCM 缓存、片段编辑、历史、峰值、编码与保存安全、选区增益/片段输出、建议存储 |
-| `Sources/WaveStudio/` | SwiftUI/AppKit 界面、文件工作流、播放录音、波形、拖放、键盘与窗口 |
-| `Tests/` | 自有合成信号的核心检查与实际编辑模型检查 |
+| `Cpp/Core.*` | C++ 片段编辑、撤销、峰值、淡化、缩放、建议存储 |
+| `Cpp/AudioFile.*` | C++ AudioToolbox/LAME 编解码、保存回读和重采样 |
+| `Cpp/App.mm` | Objective-C++ 原生界面与播放录音连接层 |
+| `Cpp/Checks.cpp`、`Cpp/UIChecks.inc` | 合成信号核心检查和本应用原生控件/播放器检查 |
+| `Sources/`、`Tests/` | 保留的 Swift 0.5.1 实现与检查 |
 | `Resources/` | 应用配置与独立绘制的图标 |
 | `ThirdParty/lame/` | 上游源代码压缩包、许可、补丁及依赖说明 |
 | `scripts/` | 构建脚本与图标生成器 |

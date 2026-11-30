@@ -1,0 +1,29 @@
+name: C++ macOS build and core checks
+
+on:
+  push:
+    branches: [cpp-migration]
+  pull_request:
+    paths: ['Cpp/**', 'scripts/*cpp*', 'ThirdParty/**', '.github/workflows/cpp.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build C++ app and bundled LAME
+        run: ./scripts/build-cpp.sh
+      - name: Run C++ audio and file checks
+        run: ./scripts/check-cpp.sh
+      - name: Verify app signature and C++ executable
+        run: |
+          codesign --verify --deep --strict 'dist/声刻 C++.app'
+          otool -L 'dist/声刻 C++.app/Contents/MacOS/ShengkeCPP'
+          if otool -L 'dist/声刻 C++.app/Contents/MacOS/ShengkeCPP' | grep -q libswift; then exit 1; fi
