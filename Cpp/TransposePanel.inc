@@ -178,6 +178,10 @@ static std::string inputText(NSTextField *field) {
     }
 }
 - (void)controlTextDidChange:(NSNotification *)notification {
+    if (self.parallelPanel && ([self.compressorFields containsObject:notification.object] ||
+                               notification.object == self.parallelMixField ||
+                               notification.object == self.parallelOutputField))
+        [self parallelChanged:notification.object];
     if (notification.object == self.pitchField || notification.object == self.pitchSource ||
         notification.object == self.pitchTarget)
         [self pitchValueChanged:notification.object];

@@ -1,10 +1,12 @@
 #include "AudioFile.hpp"
 #include "Core.hpp"
 #include "KeyAnalysis.hpp"
+#include "ParallelProcessing.hpp"
 #include "PitchShift.hpp"
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <deque>
 #include <optional>
 
 using namespace sk;
@@ -50,6 +52,18 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
 static void symbol(NSString *, NSRect, NSColor *);
 static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAlignment);
 @class SKApp, SKWave, SKRoot, SKKnob;
+@interface SKBlendKnob : NSControl
+@property double value, lastY;
+- (void)adjust:(double)amount;
+@end
+@interface SKReductionMeter : NSView
+@property double reduction;
+@end
+struct ParallelPreviewMeter {
+    Frame begin, end;
+    double reduction;
+    float peaks[2];
+};
 @interface SKKeyLane : NSView
 @property(weak) SKApp *owner;
 @property uint64_t dragRegion;
@@ -155,12 +169,32 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
     std::shared_ptr<std::atomic<bool>> keyCancellation;
     std::shared_ptr<std::atomic<double>> keyProgress;
     uint64_t keyGeneration, keySourceRevision, selectedKeyID;
+    ParallelSettings parallelSettings, parallelDraft;
+    Document parallelSource;
+    Range parallelRange;
+    std::shared_ptr<ParallelProcessor> parallelPreview;
+    std::shared_ptr<std::atomic<bool>> parallelCancellation;
+    std::shared_ptr<std::atomic<double>> parallelProgress;
+    std::deque<ParallelPreviewMeter> parallelMeters;
+    uint64_t parallelGeneration;
 }
 @property SKWindow *window;
 @property SKRoot *root;
 @property NSPanel *workflow;
 @property NSPanel *pitchPanel;
 @property NSPanel *keyPanel;
+@property NSPanel *parallelPanel;
+@property SKBlendKnob *blendKnob;
+@property NSMutableArray<NSTextField *> *compressorFields;
+@property NSTextField *parallelMixField, *parallelOutputField, *parallelStatus, *parallelReduction,
+    *parallelPeak;
+@property NSSlider *parallelOutputSlider;
+@property SKReductionMeter *parallelGRBar;
+@property NSPopUpButton *parallelEffect;
+@property NSMutableArray<NSButton *> *parallelAuditions;
+@property NSButton *parallelApply, *parallelStop;
+@property NSInteger parallelMode;
+@property BOOL restoreKeyPanelAfterParallel;
 @property NSTextField *keyWindowField, *keyMinimumField, *keyStatus;
 @property NSButton *keyApply, *keyConfirm, *keyAudition;
 @property NSProgressIndicator *keyIndicator;
@@ -211,6 +245,11 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
 - (void)error:(NSString *)message;
 - (void)stop;
 - (void)playFrom:(Frame)start range:(Range)range document:(Document)document preview:(BOOL)preview;
+- (void)beginPlayback:(Frame)start
+                range:(Range)range
+             document:(Document)document
+              preview:(BOOL)preview
+            processor:(std::shared_ptr<ParallelProcessor>)processor;
 - (void)fillPlayback;
 - (void)select:(Range)range;
 - (void)flushGain;
@@ -224,6 +263,18 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
 - (void)acceptDrop:(NSURL *)url;
 - (void)perform:(NSString *)text task:(std::function<void()>)task completion:(void (^)(void))done;
 - (void)editWith:(std::function<void(Editor &)>)action;
+@end
+
+@interface SKApp (Parallel)
+- (void)showParallel;
+- (ParallelSettings)readParallelSettings;
+- (void)parallelChanged:(id)sender;
+- (void)parallelAudition:(id)sender;
+- (void)parallelApplyAction:(id)sender;
+- (void)cancelParallel:(id)sender;
+- (void)stopParallel:(id)sender;
+- (void)refreshParallelMeters;
+- (void)setParallelControlsEnabled:(BOOL)enabled;
 @end
 
 @interface SKApp (Transpose)
@@ -833,6 +884,7 @@ static NSComboBox *keyPicker(NSRect);
 // The panel view is shared by the modeless Key inspector; include order is intentional.
 // clang-format off
 #include "TransposePanel.inc"
+#include "ParallelPanel.inc"
 #include "KeyTools.inc"
 #include "Plugins.inc"
 // clang-format on
@@ -920,7 +972,7 @@ static NSComboBox *keyPicker(NSRect);
         else
             path = std::filesystem::path(str(NSHomeDirectory())) /
                    "Library/Application Support/WaveStudio/使用建议.md";
-        notesStore = std::make_unique<Notes>(path, "0.8.0-cpp");
+        notesStore = std::make_unique<Notes>(path, "0.9.0-cpp");
     } catch (const std::exception &e) {
         self.status = ns(e.what());
     }
@@ -1310,12 +1362,19 @@ static NSComboBox *keyPicker(NSRect);
 }
 - (void)stop {
     BOOL wasPreviewing = self.previewing;
+    BOOL wasParallel = bool(parallelPreview);
     ++generation;
     [self.player stop];
     [self.engine stop];
     self.playing = NO;
     self.paused = NO;
     self.previewing = NO;
+    parallelPreview.reset();
+    parallelMeters.clear();
+    if (wasParallel && self.parallelPanel) {
+        self.parallelStatus.stringValue = @"试听已停止 · 尚未应用";
+        [self refreshParallelMeters];
+    }
     if (wasPreviewing && self.pitchPanel) {
         self.pitchPreview.title = @"试听 5 秒";
         self.pitchStatus.stringValue = @"试听已停止 · 尚未应用，可调整后再次试听。";
@@ -1325,10 +1384,23 @@ static NSComboBox *keyPicker(NSRect);
     meter[0] = meter[1] = 0;
 }
 - (void)playFrom:(Frame)start range:(Range)range document:(Document)document preview:(BOOL)preview {
-    if ((![self canEdit] && !(preview && self.pitchPanel && !self.busy && !self.recording)) ||
+    [self beginPlayback:start
+                  range:range
+               document:std::move(document)
+                preview:preview
+              processor:nullptr];
+}
+- (void)beginPlayback:(Frame)start
+                range:(Range)range
+             document:(Document)document
+              preview:(BOOL)preview
+            processor:(std::shared_ptr<ParallelProcessor>)processor {
+    if ((![self canEdit] &&
+         !(preview && (self.pitchPanel || self.parallelPanel) && !self.busy && !self.recording)) ||
         range.empty() || start >= range.end)
         return;
     [self stop];
+    parallelPreview = std::move(processor);
     playback = std::move(document);
     playRange = range;
     scheduled = std::max(range.begin, start);
@@ -1361,7 +1433,9 @@ static NSComboBox *keyPicker(NSRect);
                 break;
         }
         BOOL shortLoop = self.loop && !self.previewing && playRange.size() < 2048;
-        Frame count = shortLoop ? 2048 : std::min<Frame>(2048, playRange.end - scheduled);
+        Frame count =
+            shortLoop ? 2048
+                      : std::min<Frame>(parallelPreview ? 512 : 2048, playRange.end - scheduled);
         AVAudioFormat *format =
             [[AVAudioFormat alloc] initStandardFormatWithSampleRate:playback.rate
                                                            channels:playback.channels];
@@ -1372,7 +1446,22 @@ static NSComboBox *keyPicker(NSRect);
         for (int c = 0; c < playback.channels; ++c)
             std::fill(buffer.floatChannelData[c], buffer.floatChannelData[c] + buffer.frameLength,
                       0.f);
-        auto values = playback.samples(shortLoop ? playRange : Range{scheduled, scheduled + count});
+        std::vector<float> values;
+        if (parallelPreview) {
+            try {
+                auto block = parallelPreview->render(count);
+                values = std::move(block.samples);
+                parallelMeters.push_back({scheduled,
+                                          scheduled + count,
+                                          block.reductionDB,
+                                          {block.peaks[0], block.peaks[1]}});
+            } catch (const std::exception &e) {
+                [self stop];
+                self.parallelStatus.stringValue = ns(e.what());
+                return;
+            }
+        } else
+            values = playback.samples(shortLoop ? playRange : Range{scheduled, scheduled + count});
         for (Frame i = 0; i < count; ++i) {
             Frame f = shortLoop
                           ? playRange.begin + (scheduled - playRange.begin + i) % playRange.size()
@@ -1448,9 +1537,13 @@ static NSComboBox *keyPicker(NSRect);
             } else
                 ranges.push_back(
                     {std::min(playRange.end, origin + lastMeterElapsed), self.playhead});
+            while (parallelMeters.size() > 1 && parallelMeters[1].begin <= self.playhead)
+                parallelMeters.pop_front();
             for (int c = 0; c < 2; ++c) {
                 float value = 0;
-                if (c < playback.channels)
+                if (parallelPreview && !parallelMeters.empty())
+                    value = parallelMeters.front().peaks[c];
+                else if (c < playback.channels)
                     for (auto r : ranges) {
                         if (r.empty())
                             continue;
@@ -1484,6 +1577,7 @@ static NSComboBox *keyPicker(NSRect);
             clipped[c] |= meter[c] >= 1;
         }
     }
+    [self refreshParallelMeters];
     [self.root refreshTransport];
 }
 - (void)record {
@@ -1627,7 +1721,7 @@ static NSComboBox *keyPicker(NSRect);
         v.layer.borderColor = color(1, 1, 1, .18).CGColor;
         v.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         self.notesOverlay = v;
-        NSTextField *title = field(@"使用建议 · v0.8.0", 17);
+        NSTextField *title = field(@"使用建议 · v0.9.0", 17);
         title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         title.frame = NSMakeRect(16, 412, 578, 24);
         [v addSubview:title];
@@ -1659,7 +1753,7 @@ static NSComboBox *keyPicker(NSRect);
         [self.notesText setAccessibilityLabel:@"使用建议正文"];
         scroll.documentView = self.notesText;
         [v addSubview:scroll];
-        self.notesStatus = field(@"已保存 · v0.8.0", 11);
+        self.notesStatus = field(@"已保存 · v0.9.0", 11);
         self.notesStatus.textColor = NSColor.secondaryLabelColor;
         self.notesStatus.frame = NSMakeRect(16, 16, 470, 20);
         [v addSubview:self.notesStatus];
@@ -1732,7 +1826,7 @@ static NSComboBox *keyPicker(NSRect);
     if (tag == 1) {
         [NSApp orderFrontStandardAboutPanelWithOptions:@{
             NSAboutPanelOptionApplicationName : @"声刻 C++",
-            NSAboutPanelOptionApplicationVersion : @"0.8.0 开发预览"
+            NSAboutPanelOptionApplicationVersion : @"0.9.0 开发预览"
         }];
         return;
     }
@@ -1916,6 +2010,9 @@ static NSComboBox *keyPicker(NSRect);
         case 46:
             [self showTranspose];
             return;
+        case 48:
+            [self showParallel];
+            return;
         case 47:
             [self showKeyAnalysis];
             return;
@@ -2018,6 +2115,7 @@ static NSComboBox *keyPicker(NSRect);
                 @"显示选区两端，E 恢复上一视图。\n工具 → "
                 @"识别调性（Key）：调整秒数后应用，点击区间确认。"
                 @"\n工具 → 执行转调：选区/整曲、目标 Key 或半音，试听后执行。"
+                @"\n工具 → 分路处理：A 原声 / B 压缩，大旋钮混合，试听后应用。"
                 @"\n插件菜单查看本机 AU/VST 清单。\n工作流菜单已预留入口。右上角 ! 记录使用建议。";
             [a runModal];
             break;
@@ -2242,6 +2340,7 @@ static NSComboBox *keyPicker(NSRect);
     NSMenu *tools = menu(@"工具");
     [tools addItem:[self item:@"识别调性（Key）…" key:@"" tag:47]];
     [tools addItem:[self item:@"执行转调…" key:@"" tag:46]];
+    [tools addItem:[self item:@"分路处理…" key:@"" tag:48]];
     self.pluginsMenu = menu(@"插件");
     [self refreshPlugins:nil];
     NSMenu *workflows = menu(@"工作流");
@@ -2278,6 +2377,7 @@ static NSComboBox *keyPicker(NSRect);
     case 16:
     case 46:
     case 47:
+    case 48:
         return [self canEdit] && editor.state.audio.frames();
     case 22:
     case 23:

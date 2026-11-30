@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 ./scripts/build-lame.sh
 source ./scripts/qm-sources.sh
 xcrun clang++ -std=c++17 -O2 -fobjc-arc -mmacosx-version-min=14.0 \
-  Cpp/Core.cpp Cpp/AudioFile.cpp Cpp/PitchShift.cpp Cpp/KeyAnalysis.cpp "${QM_SOURCES[@]}" .cpp-build/kiss_fft.o .cpp-build/kiss_fftr.o Cpp/App.mm \
+  Cpp/Core.cpp Cpp/AudioFile.cpp Cpp/PitchShift.cpp Cpp/KeyAnalysis.cpp Cpp/ParallelProcessing.cpp "${QM_SOURCES[@]}" .cpp-build/kiss_fft.o .cpp-build/kiss_fftr.o Cpp/App.mm \
   -IThirdParty/qm-dsp -IThirdParty/qm-dsp/ext/kissfft -IThirdParty/qm-dsp/ext/kissfft/tools -Dkiss_fft_scalar=double \
   -DSIGNALSMITH_USE_ACCELERATE -IThirdParty/signalsmith -framework Accelerate \
   -IThirdParty/lame/install/include -LThirdParty/lame/install/lib -lmp3lame \
@@ -18,7 +18,7 @@ mv -f "$APP/Contents/MacOS/.ShengkeCPP.new" "$APP/Contents/MacOS/ShengkeCPP"
 python3 - <<'PY'
 import plistlib,pathlib
 info=plistlib.loads(pathlib.Path('Resources/Info.plist').read_bytes())
-info.update(CFBundleExecutable='ShengkeCPP',CFBundleIdentifier='local.shengke.cpp',CFBundleName='声刻 C++',CFBundleDisplayName='声刻 C++',CFBundleShortVersionString='0.8.0',CFBundleVersion='11')
+info.update(CFBundleExecutable='ShengkeCPP',CFBundleIdentifier='local.shengke.cpp',CFBundleName='声刻 C++',CFBundleDisplayName='声刻 C++',CFBundleShortVersionString='0.9.0',CFBundleVersion='12')
 pathlib.Path('dist/声刻 C++.app/Contents/Info.plist').write_bytes(plistlib.dumps(info))
 PY
 cp LICENSE LICENSE-MIT NOTICE.md Resources/AppIcon.icns "$APP/Contents/Resources/"

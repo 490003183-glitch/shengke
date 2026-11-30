@@ -1,6 +1,6 @@
 # 声刻 · Shengke
 
-Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.8.0 — C++ development preview.**
+Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.9.0 — C++ development preview.**
 
 声刻是一款 Mac 单文件音频编辑器。编辑、文件读写、调性识别与转调使用 C++17，原生窗口、菜单、拖放和播放录音通过 Objective-C++ 连接 macOS；新应用不编译 Swift。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
 
@@ -29,6 +29,17 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 - 「各段统一到同一目标 Key」：仅对已人工确认、完整覆盖处理范围的区间，分别计算半音数。
 
 普通转调保留大小调性质；不同调式不会被当作普通升降调强行转换。可试听前 5 秒，再点击「执行转调」；一次应用可一次撤销。速度、总帧数、采样率、声道不变，选区外样本保持不变；内部边界自动做 15 ms 平滑过渡。最终保存仍用顶部三个按钮。
+
+## 分路处理
+
+**工具 → 分路处理…**：有选区处理选区，无选区处理整段。A 路保留原声，B 路先提供压缩；效果下拉框预留后续扩展。
+
+- 大旋钮控制线性混合：0% 原声、50% 两路各半、100% 处理声。滚轮每格 1%，Shift＋滚轮 0.1%，也可上下拖动或直接输入百分比。
+- 分别试听 A、B 和混合结果；播放中切换或调参数采用 20 ms 平滑，不重新开始播放。输出音量独立于 B 路补偿增益，压缩量和输出峰值随试听更新。
+- 双声道联动压缩：阈值、比例、启动、释放、软拐点、B 路补偿增益。固定 3 ms 前瞻已补偿，两路逐帧对齐；选区内部两端做最长 15 ms 过渡，选区外不变。
+- 点击「应用」才生效，可一次撤销；试听和取消不改音频。保存仍用三个现有按钮。完整参数已有版本化 C++ 编解码接口；**保存成一键工作流的界面尚未启用**。
+
+[分路实现与验证细节](docs/ParallelProcessing.md)。当前压缩为峰值前馈设计；不模拟特定硬件，不自动做响度匹配或限制输出峰值。
 
 ## 插件菜单
 
@@ -78,7 +89,7 @@ CI 构建 C++ 应用、运行核心检查及签名验证，不执行设备或图
 - 选区、缩放、撤销、调性参数/区间和临时标记只在本次编辑有效；不写入音频标签，无崩溃恢复。
 - QM 可能把和弦变化误识别成转调；短片段、相对大小调、静音、非标准调律需要人工核对，尚未完成真实歌曲准确率评测。
 - 跨窗口拖放的 Finder 落盘尚未完成 GUI 验收，输出格式/淡化已通过 C++ 自动检查。
-- 真实设备录音、主观音质和无缝循环未验收；多文档、独立声道编辑、跨格式粘贴、设备选择、EQ、压缩、独立变速和 AU/VST 插件宿主尚未完成。
+- 真实设备录音、主观音质和无缝循环未验收；多文档、独立声道编辑、跨格式粘贴、设备选择、EQ、独立变速和 AU/VST 插件宿主尚未完成。
 - C++ 预览将解码样本保存在内存，共享片段用于撤销；长文件内存尚未专项测量，不沿用 Swift 版的性能结论。
 
 ## 源码结构
@@ -90,6 +101,7 @@ CI 构建 C++ 应用、运行核心检查及签名验证，不执行设备或图
 | `Cpp/App.mm`、`Cpp/Presentation.inc` | Objective-C++ 原生界面、图标与图表、播放录音连接层 |
 | `Cpp/Checks.cpp`、`Cpp/UIChecks.inc` | 合成信号核心检查和本应用原生控件/播放器检查 |
 | `Cpp/PitchShift.*`、`Cpp/TransposePanel.inc` | Signalsmith 转调适配及原生工具窗口 |
+| `Cpp/ParallelProcessing.*`、`Cpp/ParallelPanel.inc` | 分路压缩、实时平滑试听、大旋钮及参数接口 |
 | `Cpp/KeyAnalysis.*`、`Cpp/KeyTools.inc` | QM 离线识别、区间确认与参数浮窗 |
 | `Cpp/Plugins.inc` | AU/VST 安装清单与菜单 |
 | `ThirdParty/qm-dsp/` | QM Key Detector 所需 DSP 核心及 KissFFT、许可与校验清单 |

@@ -14,6 +14,10 @@ Cpp/KeyAnalysis.hpp
 Cpp/KeyChecks.inc
 Cpp/KeyFixtures.hpp
 Cpp/KeyTools.inc
+Cpp/ParallelChecks.inc
+Cpp/ParallelPanel.inc
+Cpp/ParallelProcessing.cpp
+Cpp/ParallelProcessing.hpp
 Cpp/PitchChecks.inc
 Cpp/PitchShift.cpp
 Cpp/PitchShift.hpp
@@ -80,6 +84,7 @@ ThirdParty/signalsmith/signalsmith-linear/platform/linear-xsimd-dispatch.cpp
 ThirdParty/signalsmith/signalsmith-linear/platform/linear-xsimd.h
 ThirdParty/signalsmith/signalsmith-linear/stft.h
 ThirdParty/signalsmith/signalsmith-stretch.h
+docs/ParallelProcessing.md
 docs/VERIFICATION.md
 docs/使用说明.md
 scripts/build-cpp.sh

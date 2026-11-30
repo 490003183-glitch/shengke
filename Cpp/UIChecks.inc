@@ -510,7 +510,117 @@
         check(fixtures.count == 3,
               "AU/VST2/VST3 bundle discovery deduplicates repeated roots without loading binaries");
         [[NSFileManager defaultManager] removeItemAtPath:pluginRoot error:nil];
+        // Parallel processing uses the actual player and streaming DSP, with monitoring muted.
+        editor.load(demo());
+        [self select:{48000, 240000}];
+        [self refresh];
+        NSMenuItem *parallelItem = [[NSApp.mainMenu itemWithTitle:@"工具"].submenu itemWithTag:48];
+        check(parallelItem && [parallelItem.title isEqualToString:@"分路处理…"] &&
+                  [self validateMenuItem:parallelItem],
+              "parallel processing menu entry");
+        uint64_t parallelOriginal = editor.state.audio.revision;
+        [self command:@48];
+        check(self.parallelPanel.visible && self.panelOpen && parallelRange.begin == 48000 &&
+                  parallelRange.end == 240000,
+              "parallel panel targets selected audio");
+        check(self.root.saveButtons.count == 3 && ![self.parallelEffect itemAtIndex:2].enabled,
+              "three save actions stay unchanged and future effects are clearly unavailable");
+        auto scrollBlend = [&](bool fine) {
+            CGEventRef cg = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitLine, 1, 1);
+            CGEventSetFlags(cg, fine ? kCGEventFlagMaskShift : 0);
+            NSEvent *event = [NSEvent eventWithCGEvent:cg];
+            CFRelease(cg);
+            [self.blendKnob scrollWheel:event];
+        };
+        scrollBlend(false);
+        check(std::abs(self.blendKnob.value - .51) < 1e-9, "blend wheel changes one percent");
+        scrollBlend(true);
+        check(std::abs(self.blendKnob.value - .511) < 1e-9,
+              "Shift wheel fine tunes one tenth percent");
+        [self.parallelPanel makeFirstResponder:nil];
+        self.parallelMixField.stringValue = @"50";
+        [self parallelChanged:self.parallelMixField];
+        self.compressorFields[1].stringValue = @"0.5";
+        [self parallelChanged:self.compressorFields[1]];
+        check(!self.parallelApply.enabled && !self.parallelAuditions[0].enabled,
+              "invalid compressor ratio blocks apply and preview");
+        self.compressorFields[1].stringValue = @"4";
+        [self parallelChanged:self.compressorFields[1]];
+        auto waitParallel = [&] {
+            for (int i = 0; self.busy && i < 1000; ++i)
+                spin(.01);
+            check(!self.busy, "parallel worker completes");
+        };
+        [self.parallelAuditions[0] performClick:nil];
+        waitParallel();
+        spin(.12);
+        check(self.playing && self.previewing && bool(parallelPreview) && self.parallelMode == 0,
+              "actual A audition starts without applying audio");
+        uint64_t previewGeneration = generation;
+        auto liveProcessor = parallelPreview;
+        [self.parallelAuditions[1] performClick:nil];
+        spin(.12);
+        check(self.playing && generation == previewGeneration && parallelPreview == liveProcessor &&
+                  self.parallelMode == 1,
+              "A to B audition switches without restarting playback");
+        check(self.parallelGRBar.reduction > 0 &&
+                  [self.parallelReduction.stringValue containsString:@"dB"],
+              "compression meter shows measured gain reduction while playing");
+        [self.parallelAuditions[2] performClick:nil];
+        scrollBlend(false);
+        self.parallelOutputSlider.doubleValue = 3;
+        [self parallelChanged:self.parallelOutputSlider];
+        spin(.1);
+        check(self.playing && generation == previewGeneration &&
+                  self.parallelOutputField.doubleValue == 3 &&
+                  editor.state.audio.revision == parallelOriginal,
+              "live mix and independent output changes leave editor audio unchanged");
+        snapshotPanel(self.parallelPanel, @"parallel-processing.png");
+        [self.parallelStop performClick:nil];
+        check(!self.playing && !parallelPreview && self.parallelPanel.visible,
+              "separate stop leaves parallel panel open");
+        auto expectedParallel =
+            parallelProcess(parallelSource, parallelRange, [self readParallelSettings]);
+        [self.parallelApply performClick:nil];
+        waitParallel();
+        check(!self.parallelPanel && !self.panelOpen &&
+                  editor.state.audio.samples({0, editor.state.audio.frames()}) ==
+                      expectedParallel.samples({0, expectedParallel.frames()}),
+              "Apply commits exactly the reviewed parallel parameters");
+        [self command:@20];
+        check(editor.state.audio.revision == parallelOriginal && !editor.dirty(),
+              "one UI undo restores original after parallel apply");
+        [self select:{0, 0}];
+        [self command:@48];
+        check(parallelRange.begin == 0 && parallelRange.end == editor.state.audio.frames(),
+              "no selection processes whole audio");
+        self.parallelOutputField.stringValue = @"0";
+        self.parallelMixField.stringValue = @"0";
+        [self parallelChanged:self.parallelMixField];
+        [self.parallelApply performClick:nil];
+        check(!self.parallelPanel && editor.state.audio.revision == parallelOriginal,
+              "dry unity Apply is a no-op");
+        [self command:@48];
+        self.parallelMixField.stringValue = @"100";
+        [self parallelChanged:self.parallelMixField];
+        [self.parallelAuditions[1] performClick:nil];
+        waitParallel();
+        [self cancelParallel:nil];
+        spin(.05);
+        check(!self.playing && !self.parallelPanel &&
+                  editor.state.audio.revision == parallelOriginal,
+              "cancel audition leaves original audio unchanged");
+        [self command:@48];
+        self.parallelMixField.stringValue = @"100";
+        [self parallelChanged:self.parallelMixField];
+        [self.parallelApply performClick:nil];
+        [self cancelParallel:nil];
+        waitParallel();
+        check(!self.parallelPanel && !self.panelOpen &&
+                  editor.state.audio.revision == parallelOriginal,
+              "cancel in-flight parallel processing never commits later");
         editor.load(Document());
+        check(![self validateMenuItem:parallelItem], "empty document disables parallel processing");
         check(![self validateMenuItem:pitchItem], "empty document disables transpose");
         self.fileName = @"未打开音频";
         self.playhead = 0;
