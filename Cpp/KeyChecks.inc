@@ -1,12 +1,20 @@
 group("QM Key / major-minor notation / seconds / regions / confirmation / pitch plans", [&] {
     expect(keyName({0, false}) == "C major" && numberedKey({0, false}) == "1=C",
            "C major numbered notation");
-    expect(keyName({9, true}) == "A minor" && numberedKey({9, true}) == "1=C · 6=A",
+    expect(keyName({9, true}) == "A minor" && numberedKey({9, true}) == "1=C",
            "A minor uses relative major for one");
+    expect(numberedKey({6, true}) == "1=A" && numberedKey({9, false}) == "1=A",
+           "F sharp minor and A major share the single-line numbered signature");
+    expect(numberedKey({-1, false}) == "1=?", "unknown signature stays unknown");
     for (bool minor : {false, true})
-        for (int tonic = 0; tonic < 12; ++tonic)
+        for (int tonic = 0; tonic < 12; ++tonic) {
             expect(parseKey(keyName({tonic, minor})) == MusicalKey{tonic, minor},
                    "24 key names round trip");
+            const char *signatures[] = {"1=C",  "1=Db", "1=D",  "1=Eb", "1=E",  "1=F",
+                                        "1=F#", "1=G",  "1=Ab", "1=A",  "1=Bb", "1=B"};
+            expect(numberedKey({tonic, minor}) == signatures[(tonic + (minor ? 3 : 0)) % 12],
+                   "all major and relative-minor signatures use only one label");
+        }
     expect(parseKey("Db major") == MusicalKey{1, false} && parseKey("F#m") == MusicalKey{6, true},
            "enharmonic and minor input");
     expect(keyShift({0, false}, {2, false}) == 2 && keyShift({9, true}, {6, true}) == -3,

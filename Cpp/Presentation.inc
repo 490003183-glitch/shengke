@@ -5,6 +5,7 @@ static NSColor *secondary() {
 static NSImage *symbolImage(NSString *name, CGFloat size, NSColor *tint) {
     if (!name.length)
         return nil;
+    tint = tint ?: NSColor.labelColor;
     NSImage *image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
     auto config =
         [[NSImageSymbolConfiguration configurationWithPointSize:size weight:NSFontWeightRegular]
@@ -34,14 +35,9 @@ static void textIn(NSString *text, NSRect rect, CGFloat size, NSColor *tint, BOO
     style.alignment = align;
     style.lineBreakMode = wrap ? NSLineBreakByWordWrapping : NSLineBreakByTruncatingTail;
     style.lineSpacing = wrap ? 4 : 0;
-    [text drawInRect:rect
-        withAttributes:@{
-            NSFontAttributeName : mono
-                ? [NSFont monospacedDigitSystemFontOfSize:size weight:NSFontWeightRegular]
-                : [NSFont systemFontOfSize:size],
-            NSForegroundColorAttributeName : tint,
-            NSParagraphStyleAttributeName : style
-        }];
+    auto attributes = textAttributes(size, tint, mono);
+    attributes[NSParagraphStyleAttributeName] = style;
+    [text drawInRect:rect withAttributes:attributes];
 }
 static NSString *preciseTime(Frame frame, double rate) {
     int64_t us = std::max<int64_t>(0, llround(frame / rate * 1000000));
@@ -108,7 +104,8 @@ static void plain(NSButton *button, NSString *name) {
                foreground);
         return;
     }
-    CGFloat textWidth = [self.title sizeWithAttributes:@{NSFontAttributeName : self.font}].width;
+    CGFloat textWidth =
+        [self.title sizeWithAttributes:drawingAttributes(self.font, self.tint)].width;
     CGFloat content = textWidth + (icon ? icon + 6 : 0),
             x = self.alignLeft ? 4 : std::max(4., (self.bounds.size.width - content) / 2);
     if (icon)
@@ -510,8 +507,8 @@ static void plain(NSButton *button, NSString *name) {
     BOOL showKeys =
         has && (self.owner->editor.state.audio.keys.analysed || self.owner.analysingKeys);
     self.keyLane.hidden = !showKeys;
-    self.keyLane.frame = NSMakeRect(0, 236, side, 58);
-    double waveTop = has ? (showKeys ? 294 : 236) : 138;
+    self.keyLane.frame = NSMakeRect(0, 236, side, 34);
+    double waveTop = has ? (showKeys ? 270 : 236) : 138;
     self.wave.frame = NSMakeRect(0, waveTop, side, std::max(100., t - waveTop - (has ? 40 : 0)));
     double zx[] = {18, 44, 74, 120};
     for (int i = 0; i < 4; ++i)
@@ -559,12 +556,10 @@ static void plain(NSButton *button, NSString *name) {
         fill];
     symbol(@"waveform", NSMakeRect(28, 25, 24, 24), mint());
     textIn(@"声刻", NSMakeRect(72, 21, 90, 23), 17, color(1, 1, 1, .9));
-    [@"WAVE STUDIO" drawAtPoint:NSMakePoint(72, 45)
-                 withAttributes:@{
-                     NSFontAttributeName : [NSFont systemFontOfSize:8 weight:NSFontWeightMedium],
-                     NSForegroundColorAttributeName : secondary(),
-                     NSKernAttributeName : @2
-                 }];
+    auto brandingAttributes =
+        drawingAttributes([NSFont systemFontOfSize:8 weight:NSFontWeightMedium], secondary());
+    brandingAttributes[NSKernAttributeName] = @2;
+    [@"WAVE STUDIO" drawAtPoint:NSMakePoint(72, 45) withAttributes:brandingAttributes];
     line(NSMakePoint(174, 23), NSMakePoint(174, 51), color(1, 1, 1, .1));
     if (self.owner->editor.dirty()) {
         [NSColor.systemOrangeColor setFill];

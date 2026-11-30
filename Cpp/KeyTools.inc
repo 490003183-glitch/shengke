@@ -18,7 +18,7 @@ static NSComboBox *keyPicker(NSRect frame) {
     [self removeAllToolTips];
     if (map.regions.empty()) {
         label(self.owner.analysingKeys ? @"正在识别调性… 仍可选择片段和试听" : @"尚无调性区间",
-              NSMakePoint(48, 20), 12, secondary());
+              NSMakePoint(48, 8), 12, secondary());
         return;
     }
     for (auto &r : map.regions) {
@@ -30,30 +30,23 @@ static NSComboBox *keyPicker(NSRect frame) {
         NSColor *accent = r.confirmed          ? mint()
                           : r.confidence < .35 ? NSColor.systemOrangeColor
                                                : NSColor.systemBlueColor;
-        NSRect rect = NSMakeRect(left + 1, 3, std::max(1., right - left - 2), 50);
+        NSRect rect =
+            NSMakeRect(left + 1, 3, std::max(1., right - left - 2), self.bounds.size.height - 6);
         [[accent colorWithAlphaComponent:.15] setFill];
         [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:4 yRadius:4] fill];
         [accent setStroke];
         NSBezierPath *border = [NSBezierPath bezierPathWithRoundedRect:rect xRadius:4 yRadius:4];
         border.lineWidth = r.id == self.owner->selectedKeyID ? 2 : 1;
         [border stroke];
-        NSString *title = [NSString stringWithFormat:@"%@%@",
-                                                     r.confirmed          ? @"✓ "
-                                                     : r.confidence < .35 ? @"? "
-                                                                          : @"",
-                                                     ns(keyName(r.key))];
-        textIn(title, NSMakeRect(left + 7, 7, std::max(1., right - left - 14), 18), 12, accent, NO,
-               NO, NSTextAlignmentLeft);
-        textIn(ns(numberedKey(r.key)),
-               NSMakeRect(left + 7, 28, std::max(1., right - left - 14), 18), 11,
-               NSColor.labelColor, NO, NO, NSTextAlignmentLeft);
+        textIn(ns(numberedKey(r.key)), NSMakeRect(left + 7, 8, std::max(1., right - left - 14), 18),
+               12, accent, NO, NO, NSTextAlignmentLeft);
         // AppKit does not retain a tooltip owner. The view remains valid for this rectangle;
         // construct the text only when requested, never pass a temporary NSString as owner.
         [self addToolTipRect:rect owner:self userData:nil];
     }
     if (self.dragRegion) {
         double x = [self.owner.root.wave xAt:self.dragBoundary];
-        line(NSMakePoint(x, 0), NSMakePoint(x, 56), NSColor.whiteColor, 2);
+        line(NSMakePoint(x, 0), NSMakePoint(x, self.bounds.size.height), NSColor.whiteColor, 2);
     }
 }
 - (NSString *)view:(NSView *)view
@@ -69,8 +62,8 @@ static NSComboBox *keyPicker(NSRect frame) {
         if (point.x < left || point.x >= right)
             continue;
         return
-            [NSString stringWithFormat:@"%@ · %@\n%@ – %@\n%@；单击选中，双击修正，拖动边界调整。",
-                                       ns(keyName(r.key)), ns(numberedKey(r.key)),
+            [NSString stringWithFormat:@"%@\n%@ – %@\n%@；单击选中，双击修正，拖动边界调整。",
+                                       ns(numberedKey(r.key)),
                                        ns(timeText(r.range.begin / app->editor.state.audio.rate)),
                                        ns(timeText(r.range.end / app->editor.state.audio.rate)),
                                        r.confirmed          ? @"手动确认"
@@ -326,11 +319,11 @@ static NSComboBox *keyPicker(NSRect frame) {
                 [NSString stringWithFormat:@"%.6f", r.range.begin / editor.state.audio.rate];
             self.keyEnd.stringValue =
                 [NSString stringWithFormat:@"%.6f", r.range.end / editor.state.audio.rate];
-            self.keyRegionInfo.stringValue = [NSString
-                stringWithFormat:@"%@ · %@ · %@", ns(keyName(r.key)), ns(numberedKey(r.key)),
-                                 r.confirmed          ? @"已确认"
-                                 : r.confidence < .35 ? @"不确定"
-                                                      : @"自动识别"];
+            self.keyRegionInfo.stringValue =
+                [NSString stringWithFormat:@"%@ · %@", ns(numberedKey(r.key)),
+                                           r.confirmed          ? @"已确认"
+                                           : r.confidence < .35 ? @"不确定"
+                                                                : @"自动识别"];
             return;
         }
     self.keyRegionInfo.stringValue = @"点击波形上方的调性区间";

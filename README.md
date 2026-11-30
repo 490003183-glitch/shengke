@@ -1,6 +1,6 @@
 # 声刻 · Shengke
 
-Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.11.0 — C++ development preview.**
+Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.11.1 — C++ development preview.**
 
 声刻是一款 Mac 单文件音频编辑器。编辑、文件读写、调性识别与转调使用 C++17，原生窗口、菜单、拖放和播放录音通过 Objective-C++ 连接 macOS；新应用不编译 Swift。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
 
@@ -22,7 +22,7 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 
 修正区域右侧提供 **C4–B4 单八度参考音键盘**（A4 = 440 Hz），鼠标按住发声、松开停止，可边听片段边按键核对。参考音使用当前输出声卡、通道及监听音量，不修改音频或自动确认 Key。
 
-单击区间选择音频，双击打开修正浮窗；可试听、指定 Key、输入起止秒数或拖动边界。橙色 `?` 表示不确定，绿色 `✓` 表示人工确认。大小调分别显示，例如 **C major · 1=C**、**A minor · 1=C · 6=A**。识别采用 QM 的开源 `GetKeyMode` 核心；合成测试不能代表真实歌曲准确率，结果需要试听核对。
+单击区间选择音频，双击打开修正浮窗；可试听、指定 Key、输入起止秒数或拖动边界。调性条只显示一行 **1=…**，橙色表示不确定，绿色表示人工确认。例如 C 大调和 A 小调均显示 **1=C**，F# 小调显示 **1=A**；完整大小调信息保留在修正与目标 Key 选择器中。识别采用 QM 的开源 `GetKeyMode` 核心；合成测试不能代表真实歌曲准确率，结果需要试听核对。
 
 **工具 → 执行转调…** 使用 [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch)。独立选择当前选区或整曲，并提供三种方式：
 

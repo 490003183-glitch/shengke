@@ -22,9 +22,8 @@ std::string keyName(MusicalKey key) {
 std::string numberedKey(MusicalKey key) {
     if (!key.known())
         return "1=?";
-    return key.minor ? std::string("1=") + majorNames[(key.tonic + 3) % 12] +
-                           " · 6=" + minorNames[key.tonic]
-                     : std::string("1=") + majorNames[key.tonic];
+    // Keep the full mode for correction/transposition; a minor tonic is not the notation's "1".
+    return std::string("1=") + majorNames[(key.tonic + (key.minor ? 3 : 0)) % 12];
 }
 MusicalKey parseKey(const std::string &text) {
     std::string s;

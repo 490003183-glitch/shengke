@@ -34,14 +34,29 @@ static NSColor *panelColor() {
 static void fill(NSRect rect) {
     NSRectFillUsingOperation(rect, NSCompositingOperationSourceOver);
 }
+// AppKit may fail to supply a requested font. Nullable drawing attributes must never enter an
+// NSDictionary literal: one missing attribute would terminate the app during a display pass.
+static NSMutableDictionary<NSAttributedStringKey, id> *drawingAttributes(NSFont *font,
+                                                                         NSColor *tint) {
+    NSMutableDictionary<NSAttributedStringKey, id> *attributes = [NSMutableDictionary new];
+    font = font ?: [NSFont systemFontOfSize:12];
+    tint = tint ?: NSColor.labelColor;
+    if (font)
+        attributes[NSFontAttributeName] = font;
+    if (tint)
+        attributes[NSForegroundColorAttributeName] = tint;
+    return attributes;
+}
+static NSMutableDictionary<NSAttributedStringKey, id> *textAttributes(CGFloat size, NSColor *tint,
+                                                                      BOOL mono = NO) {
+    if (!std::isfinite(size) || size <= 0)
+        size = 12;
+    NSFont *font = mono ? [NSFont monospacedDigitSystemFontOfSize:size weight:NSFontWeightRegular]
+                        : [NSFont systemFontOfSize:size];
+    return drawingAttributes(font ?: [NSFont systemFontOfSize:size], tint);
+}
 static void label(NSString *s, NSPoint p, CGFloat size, NSColor *c, BOOL mono = NO) {
-    [s drawAtPoint:p
-        withAttributes:@{
-            NSFontAttributeName : mono ? [NSFont monospacedSystemFontOfSize:size
-                                                                     weight:NSFontWeightRegular]
-                                       : [NSFont systemFontOfSize:size],
-            NSForegroundColorAttributeName : c
-        }];
+    [s drawAtPoint:p withAttributes:textAttributes(size, c, mono)];
 }
 static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
     [c setStroke];
@@ -605,11 +620,7 @@ struct ParallelPreviewMeter {
             NSString *text = samples ? [NSString stringWithFormat:@"%lld smp", llround(tick)]
                                      : ns(timeText(tick));
             if (x + 5 +
-                    [text sizeWithAttributes:@{
-                        NSFontAttributeName :
-                            [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular]
-                    }]
-                        .width <=
+                    [text sizeWithAttributes:textAttributes(10, color(1, 1, 1, .5), YES)].width <=
                 right)
                 label(text, NSMakePoint(x + 5, 8), 10, color(1, 1, 1, .5), YES);
         }
@@ -1049,7 +1060,7 @@ static NSComboBox *keyPicker(NSRect);
         else
             path = std::filesystem::path(str(NSHomeDirectory())) /
                    "Library/Application Support/WaveStudio/使用建议.md";
-        notesStore = std::make_unique<Notes>(path, "0.11.0-cpp");
+        notesStore = std::make_unique<Notes>(path, "0.11.1-cpp");
     } catch (const std::exception &e) {
         self.status = ns(e.what());
     }
@@ -1847,7 +1858,7 @@ static NSComboBox *keyPicker(NSRect);
         v.layer.borderColor = color(1, 1, 1, .18).CGColor;
         v.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         self.notesOverlay = v;
-        NSTextField *title = field(@"使用建议 · v0.11.0", 17);
+        NSTextField *title = field(@"使用建议 · v0.11.1", 17);
         title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         title.frame = NSMakeRect(16, 412, 578, 24);
         [v addSubview:title];
@@ -1879,7 +1890,7 @@ static NSComboBox *keyPicker(NSRect);
         [self.notesText setAccessibilityLabel:@"使用建议正文"];
         scroll.documentView = self.notesText;
         [v addSubview:scroll];
-        self.notesStatus = field(@"已保存 · v0.11.0", 11);
+        self.notesStatus = field(@"已保存 · v0.11.1", 11);
         self.notesStatus.textColor = NSColor.secondaryLabelColor;
         self.notesStatus.frame = NSMakeRect(16, 16, 470, 20);
         [v addSubview:self.notesStatus];
@@ -1952,7 +1963,7 @@ static NSComboBox *keyPicker(NSRect);
     if (tag == 1) {
         [NSApp orderFrontStandardAboutPanelWithOptions:@{
             NSAboutPanelOptionApplicationName : @"声刻 C++",
-            NSAboutPanelOptionApplicationVersion : @"0.11.0 开发预览"
+            NSAboutPanelOptionApplicationVersion : @"0.11.1 开发预览"
         }];
         return;
     }

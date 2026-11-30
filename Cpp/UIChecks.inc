@@ -67,6 +67,9 @@
         [self.window makeFirstResponder:self.root.wave];
         key(49);
         spin(.4);
+        // Wait for the first HAL render on a cold device without weakening the progress check.
+        for (int i = 0; self.playing && self.playhead <= 56000 && i < 100; ++i)
+            spin(.01);
         check(self.playing && self.playhead > 56000 && scheduled > 48000 + 6144,
               "space starts and advances real player");
         for (int i = 0; i < 8; ++i)
@@ -351,6 +354,69 @@
                        atomically:YES],
                   str(name).c_str());
         };
+        // Exercise the actual drawing helpers with missing font and tint values, the failure
+        // class in the reported NSDictionary exception. Do not mask production exceptions.
+        @try {
+            NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(360, 100)];
+            [image lockFocus];
+            for (int missing = 1; missing <= 3; ++missing) {
+                auto attributes =
+                    drawingAttributes(missing & 1 ? nil : [NSFont systemFontOfSize:10],
+                                      missing & 2 ? nil : NSColor.labelColor);
+                NSFont *font = attributes[NSFontAttributeName];
+                check(font.pointSize > 0 && attributes[NSForegroundColorAttributeName] != nil &&
+                          [@"00:01:00.000" sizeWithAttributes:attributes].width > 0,
+                      "missing font/color falls back to drawable, measurable attributes");
+                [@"00:01:00.000" drawAtPoint:NSMakePoint(0, missing * 20)
+                              withAttributes:attributes];
+            }
+            label(@"00:01:00.000", NSMakePoint(140, 0), 10, nil, YES);
+            textIn(@"1=A", NSMakeRect(140, 30, 100, 20), 12, nil);
+            [image unlockFocus];
+            check(true, "timeline and region text draw safely with a missing tint");
+        } @catch (NSException *exception) {
+            throw std::runtime_error("drawing fallback raised " + str(exception.name));
+        }
+        // A six-minute document uses shared sample storage. Repeated AppKit display passes cross
+        // time/sample scales, viewport offsets and autorelease pools without touching audio.
+        Document longAudio;
+        auto second = keyFixture({6, true}, 48000, 2, 1);
+        for (int i = 0; i < 360; ++i)
+            longAudio.pieces.insert(longAudio.pieces.end(), second.pieces.begin(),
+                                    second.pieces.end());
+        longAudio.keys.analysed = true;
+        longAudio.keys.regions = {{{0, 45 * 48000}, {6, true}, .8, true, 9001},
+                                  {{45 * 48000, 50 * 48000}, {9, false}, .2, false, 9002},
+                                  {{50 * 48000, 65 * 48000}, {6, true}, .2, false, 9003},
+                                  {{65 * 48000, 360 * 48000}, {9, false}, .2, false, 9004}};
+        editor.load(longAudio);
+        [self select:{0, 0}];
+        uint64_t redrawRevision = editor.state.audio.revision;
+        [self.root layoutSubtreeIfNeeded];
+        for (int i = 0; i < 96; ++i) {
+            @autoreleasepool {
+                editor.fit();
+                double lengths[] = {360., 60., 15., .001};
+                editor.zoom(360. / lengths[i % 4], (40 + i) * 48000.);
+                editor.scale = 1 + i % 4;
+                [self refresh];
+                [self.root displayIfNeeded];
+                NSBitmapImageRep *rep =
+                    [self.root.wave bitmapImageRepForCachingDisplayInRect:self.root.wave.bounds];
+                [self.root.wave cacheDisplayInRect:self.root.wave.bounds toBitmapImageRep:rep];
+            }
+        }
+        check(editor.state.audio.revision == redrawRevision && !editor.dirty() &&
+                  editor.state.audio.frames() == 360 * 48000 && editor.state.selection.empty(),
+              "96 long-document time/sample zoom and redraw passes preserve audio and selection");
+        editor.viewStart = 40 * 48000;
+        editor.viewLength = 40 * 48000;
+        editor.scale = 1;
+        [self refresh];
+        check(self.root.keyLane.bounds.size.height == 34 &&
+                  NSMinY(self.root.wave.frame) == NSMaxY(self.root.keyLane.frame),
+              "single-line Key lane leaves the reclaimed height to the waveform");
+        snapshot(@"key-lane-single-line.png");
         // Key analysis stays modeless, keeps applied settings, and rejects stale worker results.
         editor.load(keyFixture({0, false}, 48000, 2, 18));
         selectedKeyID = 0;
@@ -426,7 +492,7 @@
                     return true;
             return false;
         };
-        check(findConfirmed() && [self.keyRegionInfo.stringValue containsString:@"1=C · 6=A"],
+        check(findConfirmed() && [self.keyRegionInfo.stringValue isEqualToString:@"1=C · 已确认"],
               "manual Key and boundaries show correct minor numbered notation");
         [self.keyPanel makeFirstResponder:nil];
         self.keyMinimumField.stringValue = @"2";
@@ -470,9 +536,10 @@
         NSPoint tipPoint =
             NSMakePoint([self.root.wave xAt:(firstKey.range.begin + firstKey.range.end) / 2.], 20);
         NSString *tip = [probe view:probe stringForToolTip:0 point:tipPoint userData:nullptr];
-        check([tip containsString:ns(keyName(firstKey.key))] &&
-                  [tip containsString:ns(numberedKey(firstKey.key))],
-              "tooltip delegate supplies current full Key and numbered notation");
+        check([tip hasPrefix:[ns(numberedKey(firstKey.key)) stringByAppendingString:@"\n"]] &&
+                  ![tip containsString:@"6="] && ![tip containsString:@"major"] &&
+                  ![tip containsString:@"minor"],
+              "tooltip keeps the simplified signature and current region status");
         auto savedKeys = editor.state.audio.keys;
         editor.state.audio.keys.regions.clear();
         check([[probe view:probe stringForToolTip:0 point:tipPoint userData:nullptr]
@@ -481,7 +548,11 @@
         editor.state.audio.keys = savedKeys;
         [probe removeFromSuperview];
         probe = nil;
+        // The keyboard deliberately silences itself while this app is inactive. Restore focus
+        // after the long rendering/analysis checks before posting its native mouse events.
+        [NSApp activateIgnoringOtherApps:YES];
         [self.keyPanel makeKeyAndOrderFront:nil];
+        spin(.1);
         auto *piano = self.keyPiano;
         bool allKeys = true;
         const int whiteNotes[] = {0, 2, 4, 5, 7, 9, 11}, blackNotes[] = {1, 3, 6, 8, 10};
@@ -895,6 +966,13 @@
         std::exit(0);
     } catch (const std::exception &e) {
         std::cerr << "UI check failed after " << checks << ": " << e.what() << std::endl;
+        std::cerr << "UI state: active=" << bool(NSApp.active)
+                  << " keyPanelVisible=" << bool(self.keyPanel.visible)
+                  << " playing=" << bool(self.playing) << " playhead=" << self.playhead
+                  << " pianoNote=" << self.keyPiano.pressedNote
+                  << " referenceNote=" << (referenceTone ? referenceTone->note() : -2)
+                  << " referenceFrames=" << (referenceTone ? referenceTone->renderedFrames() : 0)
+                  << " keyStatus=" << str(self.keyStatus.stringValue) << std::endl;
         [self stop];
         std::exit(1);
     }
