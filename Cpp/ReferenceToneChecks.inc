@@ -1,6 +1,6 @@
 group("reference keyboard pitch / envelopes / mute / default Key window", [&] {
-    expect(KeyParameters{}.windowSeconds == 15 && KeyParameters{}.minimumSeconds == 4,
-           "new Key analysis defaults to 15 seconds without changing minimum segment");
+    expect(KeyParameters{}.windowSeconds == 15 && KeyParameters{}.minimumSeconds == 15,
+           "new Key analysis window and minimum segment both default to 15 seconds");
     expect(ReferenceTone::frequency(9) == 440, "A4 reference is exactly 440 Hz");
     for (double rate : {44100., 48000., 96000.}) {
         for (int note = 0; note < 12; ++note) {

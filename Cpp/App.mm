@@ -105,6 +105,10 @@ struct ParallelPreviewMeter {
 @end
 @interface SKNotesView : NSTextView
 @property(weak) SKApp *owner;
+@property NSURL *assetsDirectory;
+- (BOOL)pasteFromBoard:(NSPasteboard *)board;
+- (void)loadMarkdown:(NSString *)markdown;
+- (NSString *)markdown;
 @end
 @interface SKKnob : NSView
 @property(weak) SKApp *owner;
@@ -251,7 +255,7 @@ struct ParallelPreviewMeter {
 @property NSButton *pitchDown, *pitchUp;
 @property NSButton *pitchApply, *pitchPreview;
 @property NSView *notesOverlay;
-@property NSTextView *notesText;
+@property SKNotesView *notesText;
 @property NSTextField *notesStatus;
 @property AVAudioEngine *engine;
 @property AVAudioPlayerNode *player;
@@ -367,6 +371,9 @@ struct ParallelPreviewMeter {
 @interface SKApp (UIChecks)
 - (void)runUIChecks;
 @end
+@interface SKApp (NotesChecks)
+- (void)runNotesChecks;
+@end
 #endif
 
 @implementation SKWindow
@@ -409,28 +416,7 @@ struct ParallelPreviewMeter {
     [self.owner command:@25];
 }
 @end
-@implementation SKNotesView
-- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
-    return [sender.draggingPasteboard.types containsObject:NSPasteboardTypeFileURL]
-               ? NSDragOperationCopy
-               : [super draggingEntered:sender];
-}
-- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
-    NSArray *urls = [sender.draggingPasteboard
-        readObjectsForClasses:@[ NSURL.class ]
-                      options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
-    if (urls.count) {
-        NSURL *url = urls.firstObject;
-        NSString *ext = url.pathExtension.lowercaseString;
-        if ([ext isEqualToString:@"md"] || [ext isEqualToString:@"markdown"]) {
-            [self.owner acceptDrop:url];
-            return YES;
-        }
-        return NO;
-    }
-    return [super performDragOperation:sender];
-}
-@end
+#include "NotesView.inc"
 @implementation SKKnob
 - (instancetype)initWithFrame:(NSRect)frame {
     if (self = [super initWithFrame:frame]) {
@@ -1060,7 +1046,7 @@ static NSComboBox *keyPicker(NSRect);
         else
             path = std::filesystem::path(str(NSHomeDirectory())) /
                    "Library/Application Support/WaveStudio/使用建议.md";
-        notesStore = std::make_unique<Notes>(path, "0.11.1-cpp");
+        notesStore = std::make_unique<Notes>(path, "0.12.0-cpp");
     } catch (const std::exception &e) {
         self.status = ns(e.what());
     }
@@ -1119,7 +1105,10 @@ static NSComboBox *keyPicker(NSRect);
     [NSTimer scheduledTimerWithTimeInterval:1
                                     repeats:NO
                                       block:^(NSTimer *t) {
-                                          [self runUIChecks];
+                                          if ([args containsObject:@"--notes-checks"])
+                                              [self runNotesChecks];
+                                          else
+                                              [self runUIChecks];
                                       }];
     return;
 #endif
@@ -1282,7 +1271,7 @@ static NSComboBox *keyPicker(NSRect);
                 return;
             notesStore->importFile(str(url.path));
             [self showNotes];
-            self.notesText.string = ns(notesStore->body);
+            [self.notesText loadMarkdown:ns(notesStore->body)];
         } catch (const std::exception &e) {
             [self error:ns(e.what())];
         }
@@ -1858,12 +1847,12 @@ static NSComboBox *keyPicker(NSRect);
         v.layer.borderColor = color(1, 1, 1, .18).CGColor;
         v.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         self.notesOverlay = v;
-        NSTextField *title = field(@"使用建议 · v0.11.1", 17);
+        NSTextField *title = field(@"使用建议 · v0.12.0", 17);
         title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         title.frame = NSMakeRect(16, 412, 578, 24);
         [v addSubview:title];
         NSTextField *hint =
-            field(@"随时记录，关闭即保存；升级版本也会保留。可拖入 .md 追加建议。", 12);
+            field(@"可粘贴图片和文字，关闭即保存；升级保留。拖入 .md 可追加建议。", 12);
         hint.textColor = NSColor.secondaryLabelColor;
         hint.frame = NSMakeRect(16, 380, 578, 20);
         [v addSubview:hint];
@@ -1873,7 +1862,11 @@ static NSComboBox *keyPicker(NSRect);
         self.notesText = [[SKNotesView alloc] initWithFrame:NSMakeRect(0, 0, 578, 316)];
         ((SKNotesView *)self.notesText).owner = self;
         [self.notesText registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
-        self.notesText.richText = NO;
+        self.notesText.richText = YES;
+        self.notesText.importsGraphics = YES;
+        self.notesText.assetsDirectory =
+            [NSURL fileURLWithPath:ns((notesStore->path.parent_path() / "使用建议附件").string())
+                       isDirectory:YES];
         self.notesText.editable = YES;
         self.notesText.selectable = YES;
         self.notesText.allowsUndo = YES;
@@ -1890,7 +1883,7 @@ static NSComboBox *keyPicker(NSRect);
         [self.notesText setAccessibilityLabel:@"使用建议正文"];
         scroll.documentView = self.notesText;
         [v addSubview:scroll];
-        self.notesStatus = field(@"已保存 · v0.11.1", 11);
+        self.notesStatus = field(@"已保存 · v0.12.0", 11);
         self.notesStatus.textColor = NSColor.secondaryLabelColor;
         self.notesStatus.frame = NSMakeRect(16, 16, 470, 20);
         [v addSubview:self.notesStatus];
@@ -1899,7 +1892,7 @@ static NSComboBox *keyPicker(NSRect);
         [v addSubview:close];
         [self.root addSubview:v];
     }
-    self.notesText.string = ns(notesStore->body);
+    [self.notesText loadMarkdown:ns(notesStore->body)];
     self.notesOverlay.hidden = NO;
     [self.window makeFirstResponder:self.notesText];
 }
@@ -1907,7 +1900,7 @@ static NSComboBox *keyPicker(NSRect);
     if (!notesStore || !self.notesText)
         return YES;
     try {
-        notesStore->save(str(self.notesText.string));
+        notesStore->save(str([self.notesText markdown]));
         self.notesStatus.stringValue = @"已保存 · 升级保留全文";
         return YES;
     } catch (const std::exception &e) {
@@ -1963,7 +1956,7 @@ static NSComboBox *keyPicker(NSRect);
     if (tag == 1) {
         [NSApp orderFrontStandardAboutPanelWithOptions:@{
             NSAboutPanelOptionApplicationName : @"声刻 C++",
-            NSAboutPanelOptionApplicationVersion : @"0.11.1 开发预览"
+            NSAboutPanelOptionApplicationVersion : @"0.12.0 开发预览"
         }];
         return;
     }
@@ -2597,6 +2590,7 @@ static NSComboBox *keyPicker(NSRect);
 @end
 
 #ifdef SK_UI_CHECKS
+#include "NotesChecks.inc"
 #include "UIChecks.inc"
 #endif
 

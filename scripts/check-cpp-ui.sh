@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+check_scope="${1:-}"
+case "$check_scope" in
+  notes|all) ;;
+  *) printf 'Choose the related scope: notes, or explicitly all for the full suite.\n' >&2; exit 2 ;;
+esac
 ./scripts/build-lame.sh
 source ./scripts/qm-sources.sh
 xcrun clang++ -std=c++17 -O2 -fobjc-arc -DSK_UI_CHECKS -mmacosx-version-min=14.0 \
@@ -11,4 +16,12 @@ xcrun clang++ -std=c++17 -O2 -fobjc-arc -DSK_UI_CHECKS -mmacosx-version-min=14.0
   -framework AppKit -framework AVFoundation -framework AudioToolbox -framework CoreAudio \
   -framework UniformTypeIdentifiers -Wl,-rpath,"$PWD/ThirdParty/lame/install/lib" \
   -o .cpp-build/UIChecks
-.cpp-build/UIChecks --render-preview "$PWD/.cpp-build/ui-checked.png"
+case "$check_scope" in
+  notes)
+    notes_check_dir="$(mktemp -d "$PWD/.cpp-build/notes-checks.XXXXXX")"
+    printf 'Focused check artifacts: %s\n' "$notes_check_dir"
+    .cpp-build/UIChecks --notes-checks --render-preview "$notes_check_dir/ui-checked.png"
+    ;;
+  all) .cpp-build/UIChecks --render-preview "$PWD/.cpp-build/ui-checked.png" ;;
+  *) printf 'Unknown UI check scope: %s\n' "$1" >&2; exit 2 ;;
+esac

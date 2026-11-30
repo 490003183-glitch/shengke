@@ -425,8 +425,8 @@
         [self command:@47];
         check(self.keyPanel.visible && !self.panelOpen && !self.busy && [self canEdit],
               "Key parameter window is modeless while analysing");
-        check(self.keyWindowField.doubleValue == 15 && self.keyMinimumField.doubleValue == 4,
-              "first Key analysis uses 15 second window and 4 second minimum");
+        check(self.keyWindowField.doubleValue == 15 && self.keyMinimumField.doubleValue == 15,
+              "first Key analysis uses 15 second window and 15 second minimum");
         uint64_t submitted = keyGeneration;
         [self applyKeyAnalysis:nil];
         check(keyGeneration == submitted, "analysis rejects duplicate submissions");

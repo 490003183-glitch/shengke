@@ -1,6 +1,6 @@
 # 声刻 · Shengke
 
-Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.11.1 — C++ development preview.**
+Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.12.0 — C++ development preview.**
 
 声刻是一款 Mac 单文件音频编辑器。编辑、文件读写、调性识别与转调使用 C++17，原生窗口、菜单、拖放和播放录音通过 Objective-C++ 连接 macOS；新应用不编译 Swift。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
 
@@ -18,7 +18,7 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 
 ## 调性识别与转调
 
-**工具 → 识别调性（Key）…** 主动启动 QM Key Detector 分析，在波形上方显示调性区间、变化边界和简谱调号。参数浮窗不会阻挡选择或试听；默认分析窗口 15 秒、最短区间 4 秒。改值后点击「应用」才重新识别，显示进度，已确认区间保留。关闭浮窗保留本次音频的参数与结果。
+**工具 → 识别调性（Key）…** 主动启动 QM Key Detector 分析，在波形上方显示调性区间、变化边界和简谱调号。参数浮窗不会阻挡选择或试听；默认分析窗口 15 秒、最短区间 15 秒。改值后点击「应用」才重新识别，显示进度，已确认区间保留。关闭浮窗保留本次音频的参数与结果。
 
 修正区域右侧提供 **C4–B4 单八度参考音键盘**（A4 = 440 Hz），鼠标按住发声、松开停止，可边听片段边按键核对。参考音使用当前输出声卡、通道及监听音量，不修改音频或自动确认 Key。
 
@@ -65,7 +65,7 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 - 空格播放/停止；P 或逗号暂停/继续；Shift＋空格从光标到末尾。
 - 淡入淡出、峰值归一化及预听、静音、倒放、反相和本次编辑内的临时标记。
 - 双击标题栏最大化/还原；左右声道峰值、监听音量。
-- 右上角「！」记录使用建议，自动保存到 `~/Library/Application Support/WaveStudio/使用建议.md`。升级只更新版本号，保留旧建议；拖入 Markdown 可追加正文。该文件不随源码发布，也不会自动上传。
+- 右上角「！」记录使用建议，自动保存到 `~/Library/Application Support/WaveStudio/使用建议.md`。升级只更新版本号，保留旧建议；拖入 Markdown 可追加正文。可直接粘贴图片，在建议框内显示；PNG 附件保存在同目录的 `使用建议附件/`，Markdown 使用相对链接，关闭重开及版本升级保留。文字和图片均不随源码发布，也不会自动上传。
 
 [详细使用说明](docs/使用说明.md) · [验证范围与已知限制](docs/VERIFICATION.md) · [参与开发](CONTRIBUTING.md)
 
@@ -77,19 +77,20 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 git clone https://github.com/490003183-glitch/shengke.git
 cd shengke
 ./scripts/build-cpp.sh
-./scripts/check-cpp.sh
+# 涉及公共音频核心且需要完整回归时才运行：
+# ./scripts/check-cpp.sh
 ```
 
 构建输出 `dist/声刻 C++.app`，本机 ad-hoc 签名，未经过 Apple 公证。LAME 3.100 原始源码、许可和补丁随仓库提供，首次自动校验并构建；动态库随应用打包。
 
 ```sh
-# 需本机图形会话和可用音频输出；监听静音，使用合成信号和隔离建议文件。
-./scripts/check-cpp-ui.sh
+# 只检查本次关联的建议图片和 Key 默认值；需图形会话，不播放音频。
+./scripts/check-cpp-ui.sh notes
 # 可选：直接显示可试听的合成示例。
 'dist/声刻 C++.app/Contents/MacOS/ShengkeCPP' --demo
 ```
 
-CI 构建 C++ 应用、运行核心检查及签名验证，不执行设备或图形会话测试。Signalsmith 和 QM 的固定版本源码及许可随仓库提供，构建不下载这些依赖。应用内附 `Contents/Resources/CorrespondingSource.zip`，包含完整公开源集、依赖和构建脚本。
+CI 默认构建 C++ 应用并验证签名，不自动运行完整测试；完整核心检查仅在手动触发工作流时勾选。开发时只检查本次改动关联功能。Signalsmith 和 QM 的固定版本源码及许可随仓库提供，构建不下载这些依赖。应用内附 `Contents/Resources/CorrespondingSource.zip`，包含完整公开源集、依赖和构建脚本。
 
 ## 当前限制
 

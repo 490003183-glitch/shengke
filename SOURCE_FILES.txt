@@ -18,6 +18,8 @@ Cpp/KeyAnalysis.hpp
 Cpp/KeyChecks.inc
 Cpp/KeyFixtures.hpp
 Cpp/KeyTools.inc
+Cpp/NotesChecks.inc
+Cpp/NotesView.inc
 Cpp/ParallelChecks.inc
 Cpp/ParallelPanel.inc
 Cpp/ParallelProcessing.cpp

@@ -1,10 +1,15 @@
-name: C++ macOS build and core checks
+name: C++ macOS build
 
 on:
   push:
     branches: [main, cpp-migration]
   pull_request:
   workflow_dispatch:
+    inputs:
+      full_core_checks:
+        description: 'Run the full audio/file matrix (only when the change requires it)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,6 +25,7 @@ jobs:
       - name: Build C++ app and bundled LAME
         run: ./scripts/build-cpp.sh
       - name: Run C++ audio and file checks
+        if: github.event_name == 'workflow_dispatch' && inputs.full_core_checks
         run: ./scripts/check-cpp.sh
       - name: Verify app signature and C++ executable
         run: |

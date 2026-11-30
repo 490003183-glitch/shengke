@@ -63,7 +63,7 @@ struct MusicalKey {
     }
 };
 struct KeyParameters {
-    double windowSeconds = 15, minimumSeconds = 4;
+    double windowSeconds = 15, minimumSeconds = 15;
 };
 struct KeyRegion {
     Range range;
