@@ -1,6 +1,6 @@
 # 声刻 · Shengke
 
-Native macOS audio editor built with SwiftUI, AppKit and AVFoundation. Open a file, edit its waveform, listen and save. **Version 0.5.0 — development preview.**
+Native macOS audio editor built with SwiftUI, AppKit and AVFoundation. Open a file, edit its waveform, listen and save. **Version 0.5.1 — development preview.**
 
 声刻是一款 Swift 原生 Mac 单文件音频编辑器。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
 
@@ -16,6 +16,7 @@ Native macOS audio editor built with SwiftUI, AppKit and AVFoundation. Open a fi
 
 ## 编辑与交互
 
+- 菜单栏新增 **工作流 → 管理工作流…**，打开独立的工作流列表窗口；目前为空，具体的一键工作流将逐项加入。
 - 波形总览、样本级显示、时间/样本精确选区、剪切、复制、粘贴、删除、裁剪、撤销与重做。
 - 删除/剪切中间片段后自动用保留音频交叉叠化，最长 15 ms；重叠使结果额外缩短相应长度。删除开头后，新开头自动加 15 ms 淡入。短片段自适应，整次操作可一次撤销。
 - **滚轮以指针下的时间点为中心横向缩放**；Shift＋滚轮或横向滚动平移。
