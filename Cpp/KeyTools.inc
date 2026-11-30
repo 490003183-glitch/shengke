@@ -47,20 +47,40 @@ static NSComboBox *keyPicker(NSRect frame) {
         textIn(ns(numberedKey(r.key)),
                NSMakeRect(left + 7, 28, std::max(1., right - left - 14), 18), 11,
                NSColor.labelColor, NO, NO, NSTextAlignmentLeft);
-        NSString *tip = [NSString
-            stringWithFormat:@"%@ · %@\n%@ – %@\n%@；单击选中，双击修正，拖动边界调整。",
-                             ns(keyName(r.key)), ns(numberedKey(r.key)),
-                             ns(timeText(r.range.begin / self.owner->editor.state.audio.rate)),
-                             ns(timeText(r.range.end / self.owner->editor.state.audio.rate)),
-                             r.confirmed          ? @"手动确认"
-                             : r.confidence < .35 ? @"不确定，请确认或修正"
-                                                  : @"自动识别，请核对"];
-        [self addToolTipRect:rect owner:tip userData:nil];
+        // AppKit does not retain a tooltip owner. The view remains valid for this rectangle;
+        // construct the text only when requested, never pass a temporary NSString as owner.
+        [self addToolTipRect:rect owner:self userData:nil];
     }
     if (self.dragRegion) {
         double x = [self.owner.root.wave xAt:self.dragBoundary];
         line(NSMakePoint(x, 0), NSMakePoint(x, 56), NSColor.whiteColor, 2);
     }
+}
+- (NSString *)view:(NSView *)view
+    stringForToolTip:(NSToolTipTag)tag
+               point:(NSPoint)point
+            userData:(void *)data {
+    SKApp *app = self.owner;
+    if (!app)
+        return @"";
+    for (const auto &r : app->editor.state.audio.keys.regions) {
+        double left = std::max(48., [app.root.wave xAt:r.range.begin]);
+        double right = std::min(self.bounds.size.width - 12, [app.root.wave xAt:r.range.end]);
+        if (point.x < left || point.x >= right)
+            continue;
+        return
+            [NSString stringWithFormat:@"%@ · %@\n%@ – %@\n%@；单击选中，双击修正，拖动边界调整。",
+                                       ns(keyName(r.key)), ns(numberedKey(r.key)),
+                                       ns(timeText(r.range.begin / app->editor.state.audio.rate)),
+                                       ns(timeText(r.range.end / app->editor.state.audio.rate)),
+                                       r.confirmed          ? @"手动确认"
+                                       : r.confidence < .35 ? @"不确定，请确认或修正"
+                                                            : @"自动识别，请核对"];
+    }
+    return @"";
+}
+- (void)dealloc {
+    [self removeAllToolTips];
 }
 - (void)mouseDown:(NSEvent *)event {
     if (![self.owner canEdit])
@@ -118,6 +138,7 @@ static NSComboBox *keyPicker(NSRect frame) {
                           defer:NO];
         self.keyPanel.title = @"识别调性（Key）";
         self.keyPanel.releasedWhenClosed = NO;
+        self.keyPanel.delegate = self;
         self.keyPanel.floatingPanel = YES;
         self.keyPanel.hidesOnDeactivate = YES;
         NSView *v = [[SKPitchView alloc] initWithFrame:NSMakeRect(0, 0, 526, 500)];
@@ -163,8 +184,14 @@ static NSComboBox *keyPicker(NSRect frame) {
         [v addSubview:self.keyIndicator];
         self.keyStatus = addLabel(@"尚未分析", 274, 12);
         self.keyStatus.textColor = NSColor.secondaryLabelColor;
-        addLabel(@"选中区间 · 确认或修正", 233, 17);
+        addLabel(@"选中区间 · 确认或修正", 233, 17).frame = NSMakeRect(22, 233, 240, 25);
         self.keyRegionInfo = addLabel(@"点击波形上方的调性区间", 204, 12);
+        self.keyRegionInfo.frame = NSMakeRect(22, 199, 240, 34);
+        self.keyRegionInfo.maximumNumberOfLines = 2;
+        self.keyRegionInfo.cell.wraps = YES;
+        self.keyPiano = [[SKPiano alloc] initWithFrame:NSMakeRect(270, 195, 234, 78)];
+        self.keyPiano.owner = self;
+        [v addSubview:self.keyPiano];
         self.keyCorrection = keyPicker(NSMakeRect(22, 165, 230, 28));
         [v addSubview:self.keyCorrection];
         self.keyConfirm = action(@"确认 Key 与区间", @selector(confirmSelectedKey:),

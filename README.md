@@ -1,6 +1,6 @@
 # 声刻 · Shengke
 
-Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.10.0 — C++ development preview.**
+Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.11.0 — C++ development preview.**
 
 声刻是一款 Mac 单文件音频编辑器。编辑、文件读写、调性识别与转调使用 C++17，原生窗口、菜单、拖放和播放录音通过 Objective-C++ 连接 macOS；新应用不编译 Swift。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
 
@@ -18,7 +18,9 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 
 ## 调性识别与转调
 
-**工具 → 识别调性（Key）…** 主动启动 QM Key Detector 分析，在波形上方显示调性区间、变化边界和简谱调号。参数浮窗不会阻挡选择或试听；默认分析窗口 8 秒、最短区间 4 秒。改值后点击「应用」才重新识别，显示进度，已确认区间保留。关闭浮窗保留本次音频的参数与结果。
+**工具 → 识别调性（Key）…** 主动启动 QM Key Detector 分析，在波形上方显示调性区间、变化边界和简谱调号。参数浮窗不会阻挡选择或试听；默认分析窗口 15 秒、最短区间 4 秒。改值后点击「应用」才重新识别，显示进度，已确认区间保留。关闭浮窗保留本次音频的参数与结果。
+
+修正区域右侧提供 **C4–B4 单八度参考音键盘**（A4 = 440 Hz），鼠标按住发声、松开停止，可边听片段边按键核对。参考音使用当前输出声卡、通道及监听音量，不修改音频或自动确认 Key。
 
 单击区间选择音频，双击打开修正浮窗；可试听、指定 Key、输入起止秒数或拖动边界。橙色 `?` 表示不确定，绿色 `✓` 表示人工确认。大小调分别显示，例如 **C major · 1=C**、**A minor · 1=C · 6=A**。识别采用 QM 的开源 `GetKeyMode` 核心；合成测试不能代表真实歌曲准确率，结果需要试听核对。
 

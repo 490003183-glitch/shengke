@@ -5,6 +5,7 @@
 #include "KeyFixtures.hpp"
 #include "ParallelProcessing.hpp"
 #include "PitchShift.hpp"
+#include "ReferenceTone.hpp"
 #include <Accelerate/Accelerate.h>
 #include <fstream>
 #include <iostream>
@@ -265,6 +266,7 @@ int main() {
 #include "KeyChecks.inc"
 #include "ParallelChecks.inc"
 #include "PitchChecks.inc"
+#include "ReferenceToneChecks.inc"
     std::filesystem::remove_all(folder);
     std::cout << assertions << " assertions, " << failures << " failures\n";
     return failures ? 1 : 0;

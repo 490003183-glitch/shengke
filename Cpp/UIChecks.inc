@@ -3,6 +3,20 @@
 #include <fstream>
 #include <iostream>
 
+@interface SKTooltipProbe : SKKeyLane
+@property BOOL invalidOwner;
+@property NSUInteger registeredTips;
+@property(weak) id observedOwner;
+@end
+@implementation SKTooltipProbe
+- (NSToolTipTag)addToolTipRect:(NSRect)rect owner:(id)owner userData:(void *)data {
+    self.invalidOwner |= owner != self;
+    self.observedOwner = owner;
+    self.registeredTips++;
+    return [super addToolTipRect:rect owner:owner userData:data];
+}
+@end
+
 @implementation SKApp (UIChecks)
 - (void)runUIChecks {
     int checks = 0;
@@ -324,6 +338,19 @@
         waitPitch();
         check(editor.state.audio.revision == originalRevision && !self.panelOpen,
               "cancel in-flight pitch never commits later");
+        auto snapshotPanel = [&](NSPanel *panel, NSString *name) {
+            [panel.contentView layoutSubtreeIfNeeded];
+            spin(.1);
+            [panel.contentView displayIfNeeded];
+            NSBitmapImageRep *image =
+                [panel.contentView bitmapImageRepForCachingDisplayInRect:panel.contentView.bounds];
+            [panel.contentView cacheDisplayInRect:panel.contentView.bounds toBitmapImageRep:image];
+            check([[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                      writeToFile:[self.renderPath.stringByDeletingLastPathComponent
+                                      stringByAppendingPathComponent:name]
+                       atomically:YES],
+                  str(name).c_str());
+        };
         // Key analysis stays modeless, keeps applied settings, and rejects stale worker results.
         editor.load(keyFixture({0, false}, 48000, 2, 18));
         selectedKeyID = 0;
@@ -332,6 +359,8 @@
         [self command:@47];
         check(self.keyPanel.visible && !self.panelOpen && !self.busy && [self canEdit],
               "Key parameter window is modeless while analysing");
+        check(self.keyWindowField.doubleValue == 15 && self.keyMinimumField.doubleValue == 4,
+              "first Key analysis uses 15 second window and 4 second minimum");
         uint64_t submitted = keyGeneration;
         [self applyKeyAnalysis:nil];
         check(keyGeneration == submitted, "analysis rejects duplicate submissions");
@@ -345,6 +374,7 @@
         };
         waitKey();
         [self stop];
+        snapshotPanel(self.keyPanel, @"key-default-15s-piano.png");
         check(editor.state.audio.keys.analysed && editor.state.audio.revision == keyAudioRevision &&
                   self.keyPanel.visible,
               "analysis creates regions without modifying audio or closing window");
@@ -420,20 +450,124 @@
               "reopening Key window restores applied settings and results");
         [self.root layoutSubtreeIfNeeded];
         snapshot(@"key-regions.png");
-        auto snapshotPanel = [&](NSPanel *panel, NSString *name) {
-            [panel.contentView layoutSubtreeIfNeeded];
-            spin(.1);
-            [panel.contentView displayIfNeeded];
-            NSBitmapImageRep *image =
-                [panel.contentView bitmapImageRepForCachingDisplayInRect:panel.contentView.bounds];
-            [panel.contentView cacheDisplayInRect:panel.contentView.bounds toBitmapImageRep:image];
-            check([[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
-                      writeToFile:[self.renderPath.stringByDeletingLastPathComponent
-                                      stringByAppendingPathComponent:name]
-                       atomically:YES],
-                  str(name).c_str());
-        };
+
         snapshotPanel(self.keyPanel, @"key-parameters.png");
+        // Regression for the reported NSToolTipManager use-after-free, across autorelease pools.
+        SKTooltipProbe *probe = [[SKTooltipProbe alloc] initWithFrame:self.root.keyLane.frame];
+        probe.owner = self;
+        [self.root addSubview:probe];
+        editor.fit();
+        [self refresh];
+        for (int i = 0; i < 30; ++i) {
+            @autoreleasepool {
+                NSBitmapImageRep *rep = [probe bitmapImageRepForCachingDisplayInRect:probe.bounds];
+                [probe cacheDisplayInRect:probe.bounds toBitmapImageRep:rep];
+            }
+        }
+        check(probe.registeredTips > 0 && !probe.invalidOwner && probe.observedOwner == probe,
+              "tooltip rectangles keep a live view owner after redraw autorelease pools drain");
+        auto firstKey = editor.state.audio.keys.regions.front();
+        NSPoint tipPoint =
+            NSMakePoint([self.root.wave xAt:(firstKey.range.begin + firstKey.range.end) / 2.], 20);
+        NSString *tip = [probe view:probe stringForToolTip:0 point:tipPoint userData:nullptr];
+        check([tip containsString:ns(keyName(firstKey.key))] &&
+                  [tip containsString:ns(numberedKey(firstKey.key))],
+              "tooltip delegate supplies current full Key and numbered notation");
+        auto savedKeys = editor.state.audio.keys;
+        editor.state.audio.keys.regions.clear();
+        check([[probe view:probe stringForToolTip:0 point:tipPoint userData:nullptr]
+                  isEqualToString:@""],
+              "late tooltip callback safely handles replaced analysis results");
+        editor.state.audio.keys = savedKeys;
+        [probe removeFromSuperview];
+        probe = nil;
+        [self.keyPanel makeKeyAndOrderFront:nil];
+        auto *piano = self.keyPiano;
+        bool allKeys = true;
+        const int whiteNotes[] = {0, 2, 4, 5, 7, 9, 11}, blackNotes[] = {1, 3, 6, 8, 10};
+        for (int i = 0; i < 7; ++i)
+            allKeys &= [piano noteAt:NSMakePoint((i + .5) * piano.bounds.size.width / 7, 68)] ==
+                       whiteNotes[i];
+        for (int i = 0; i < 5; ++i) {
+            NSRect r = [piano blackRect:i];
+            allKeys &= [piano noteAt:NSMakePoint(NSMidX(r), NSMidY(r))] == blackNotes[i];
+        }
+        check(allKeys && [piano noteAt:NSMakePoint(-1, 40)] == -1,
+              "one octave maps seven white and five black keys with black-key priority");
+        auto pianoMouse = [&](NSEventType type, NSPoint point) {
+            NSEvent *event = [NSEvent mouseEventWithType:type
+                                                location:[piano convertPoint:point toView:nil]
+                                           modifierFlags:0
+                                               timestamp:NSProcessInfo.processInfo.systemUptime
+                                            windowNumber:self.keyPanel.windowNumber
+                                                 context:nil
+                                             eventNumber:1
+                                              clickCount:1
+                                                pressure:1];
+            [NSApp postEvent:event atStart:NO];
+            spin(.12);
+        };
+        [self command:@30];
+        spin(.1);
+        auto transportGeneration = generation, untouchedRevision = editor.state.audio.revision;
+        Frame transportPosition = self.playhead;
+        auto unchangedSelection = editor.state.selection;
+        pianoMouse(NSEventTypeLeftMouseDown, NSMakePoint(5.5 * piano.bounds.size.width / 7, 68));
+        // A cold HAL start may finish after the event-pump deadline; wait for its first buffer.
+        for (int i = 0; referenceTone && referenceTone->renderedFrames() == 0 && i < 100; ++i)
+            spin(.01);
+        check(piano.pressedNote == 9 && referenceTone && referenceTone->note() == 9 &&
+                  self.referenceEngine.running && referenceTone->renderedFrames() > 0,
+              "mouse-down A key starts the real reference audio render callback");
+        check(self.playing && generation == transportGeneration &&
+                  self.playhead > transportPosition,
+              "reference keyboard plays alongside audio without restarting transport");
+        check(editor.state.audio.revision == untouchedRevision &&
+                  editor.state.selection.begin == unchangedSelection.begin &&
+                  editor.state.selection.end == unchangedSelection.end,
+              "reference notes never edit audio, Key or selected range");
+        AudioDeviceID actualReferenceDevice = 0;
+        UInt32 referenceDeviceSize = sizeof(actualReferenceDevice);
+        audioCheck(AudioUnitGetProperty(self.referenceEngine.outputNode.audioUnit,
+                                        kAudioOutputUnitProperty_CurrentDevice,
+                                        kAudioUnitScope_Global, 0, &actualReferenceDevice,
+                                        &referenceDeviceSize),
+                   "read reference output");
+        auto refMap = resolveRoute(outputRoute, false).map;
+        std::vector<SInt32> actualRefMap(refMap.size());
+        UInt32 refMapSize = UInt32(actualRefMap.size() * sizeof(SInt32));
+        audioCheck(AudioUnitGetProperty(self.referenceEngine.outputNode.audioUnit,
+                                        kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Output,
+                                        0, actualRefMap.data(), &refMapSize),
+                   "read reference channels");
+        check(actualReferenceDevice == resolveRoute(outputRoute, false).device.id &&
+                  actualRefMap == refMap,
+              "reference keyboard uses configured output device and hardware channels");
+        snapshotPanel(self.keyPanel, @"key-piano-playing.png");
+        pianoMouse(NSEventTypeLeftMouseDragged, NSMakePoint(piano.bounds.size.width / 7, 30));
+        check(referenceTone->note() == 1, "dragging onto black key changes reference note");
+        pianoMouse(NSEventTypeLeftMouseUp, NSMakePoint(-30, 100));
+        check(piano.pressedNote == -1 && referenceTone->note() == -1,
+              "mouse-up outside keyboard releases tone");
+        spin(.35);
+        check(!self.referenceEngine.running && self.playing,
+              "released reference engine idles without stopping track");
+        pianoMouse(NSEventTypeLeftMouseDown, NSMakePoint(12, 65));
+        [self.keyPanel close];
+        spin(.35);
+        check(referenceTone->note() == -1 && !self.referenceEngine.running,
+              "closing Key window releases any held note");
+        [self stop];
+        [self showKeyAnalysis];
+        pianoMouse(NSEventTypeLeftMouseDown, NSMakePoint(12, 65));
+        [self applicationDidResignActive:
+                  [NSNotification notificationWithName:NSApplicationDidResignActiveNotification
+                                                object:NSApp]];
+        spin(.35);
+        check(referenceTone->note() == -1 && !self.referenceEngine.running,
+              "application deactivation releases any held note");
+        [self.keyPanel makeKeyAndOrderFront:nil];
+
         [self command:@46];
         check(!self.keyPanel.visible && self.pitchPanel.visible,
               "Key floating window does not cover transpose sheet");

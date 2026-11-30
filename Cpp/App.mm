@@ -4,6 +4,7 @@
 #include "KeyAnalysis.hpp"
 #include "ParallelProcessing.hpp"
 #include "PitchShift.hpp"
+#include "ReferenceTone.hpp"
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -65,11 +66,22 @@ struct ParallelPreviewMeter {
     double reduction;
     float peaks[2];
 };
-@interface SKKeyLane : NSView
+@interface SKPiano : NSView
+@property(weak) SKApp *owner;
+@property NSInteger pressedNote;
+@property BOOL tracking;
+- (NSInteger)noteAt:(NSPoint)point;
+- (void)releaseNote;
+@end
+@interface SKKeyLane : NSView <NSViewToolTipOwner>
 @property(weak) SKApp *owner;
 @property uint64_t dragRegion;
 @property BOOL draggingRight;
 @property Frame dragBoundary;
+- (NSString *)view:(NSView *)view
+    stringForToolTip:(NSToolTipTag)tag
+               point:(NSPoint)point
+            userData:(void *)data;
 @end
 @interface SKWindow : NSWindow
 @property(weak) SKApp *owner;
@@ -156,6 +168,9 @@ struct ParallelPreviewMeter {
     : NSObject <NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSTextViewDelegate> {
   @public
     Editor editor;
+    std::shared_ptr<ReferenceTone> referenceTone;
+    AudioDeviceID referenceDevice;
+    int referenceIdleTicks;
     AudioRoute inputRoute, outputRoute;
     AudioDeviceID activeOutput;
     int routeCheckTicks;
@@ -190,6 +205,9 @@ struct ParallelPreviewMeter {
 @property NSPanel *workflow;
 @property NSPanel *pitchPanel;
 @property NSPanel *keyPanel;
+@property SKPiano *keyPiano;
+@property AVAudioEngine *referenceEngine;
+@property AVAudioSourceNode *referenceNode;
 @property NSPanel *parallelPanel;
 @property SKBlendKnob *blendKnob;
 @property NSMutableArray<NSTextField *> *compressorFields;
@@ -310,6 +328,11 @@ struct ParallelPreviewMeter {
 - (std::vector<PitchOperation>)currentPitchPlan;
 @end
 
+@interface SKApp (ReferenceKeyboard)
+- (BOOL)pressReferenceNote:(NSInteger)note;
+- (void)releaseReferenceNote;
+- (void)updateReferenceAudio;
+@end
 @interface SKApp (KeyTools)
 - (void)showKeyAnalysis;
 - (void)applyKeyAnalysis:(id)sender;
@@ -937,6 +960,7 @@ static NSComboBox *keyPicker(NSRect);
 #include "TransposePanel.inc"
 #include "AudioSettings.inc"
 #include "ParallelPanel.inc"
+#include "ReferenceKeyboard.inc"
 #include "KeyTools.inc"
 #include "Plugins.inc"
 // clang-format on
@@ -1025,7 +1049,7 @@ static NSComboBox *keyPicker(NSRect);
         else
             path = std::filesystem::path(str(NSHomeDirectory())) /
                    "Library/Application Support/WaveStudio/使用建议.md";
-        notesStore = std::make_unique<Notes>(path, "0.10.0-cpp");
+        notesStore = std::make_unique<Notes>(path, "0.11.0-cpp");
     } catch (const std::exception &e) {
         self.status = ns(e.what());
     }
@@ -1562,6 +1586,7 @@ static NSComboBox *keyPicker(NSRect);
     }
 }
 - (void)tick {
+    [self updateReferenceAudio];
     [self updateKeyPanel];
     if (++routeCheckTicks >= 30) {
         routeCheckTicks = 0;
@@ -1822,7 +1847,7 @@ static NSComboBox *keyPicker(NSRect);
         v.layer.borderColor = color(1, 1, 1, .18).CGColor;
         v.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         self.notesOverlay = v;
-        NSTextField *title = field(@"使用建议 · v0.10.0", 17);
+        NSTextField *title = field(@"使用建议 · v0.11.0", 17);
         title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         title.frame = NSMakeRect(16, 412, 578, 24);
         [v addSubview:title];
@@ -1854,7 +1879,7 @@ static NSComboBox *keyPicker(NSRect);
         [self.notesText setAccessibilityLabel:@"使用建议正文"];
         scroll.documentView = self.notesText;
         [v addSubview:scroll];
-        self.notesStatus = field(@"已保存 · v0.10.0", 11);
+        self.notesStatus = field(@"已保存 · v0.11.0", 11);
         self.notesStatus.textColor = NSColor.secondaryLabelColor;
         self.notesStatus.frame = NSMakeRect(16, 16, 470, 20);
         [v addSubview:self.notesStatus];
@@ -1927,7 +1952,7 @@ static NSComboBox *keyPicker(NSRect);
     if (tag == 1) {
         [NSApp orderFrontStandardAboutPanelWithOptions:@{
             NSAboutPanelOptionApplicationName : @"声刻 C++",
-            NSAboutPanelOptionApplicationVersion : @"0.10.0 开发预览"
+            NSAboutPanelOptionApplicationVersion : @"0.11.0 开发预览"
         }];
         return;
     }
@@ -2497,6 +2522,17 @@ static NSComboBox *keyPicker(NSRect);
         return [self canEdit];
     }
 }
+- (void)windowDidResignKey:(NSNotification *)notification {
+    if (notification.object == self.keyPanel)
+        [self.keyPiano releaseNote];
+}
+- (void)windowWillClose:(NSNotification *)notification {
+    if (notification.object == self.keyPanel)
+        [self.keyPiano releaseNote];
+}
+- (void)applicationDidResignActive:(NSNotification *)notification {
+    [self.keyPiano releaseNote];
+}
 - (BOOL)windowShouldClose:(NSWindow *)window {
     if (window != self.window)
         return YES;
@@ -2539,6 +2575,8 @@ static NSComboBox *keyPicker(NSRect);
 }
 - (void)applicationWillTerminate:(NSNotification *)n {
     [self.timer invalidate];
+    [self.keyPiano releaseNote];
+    [self.referenceEngine stop];
     [self stop];
     if (self.keyMonitor)
         [NSEvent removeMonitor:self.keyMonitor];

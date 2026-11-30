@@ -27,6 +27,9 @@ Cpp/PitchShift.cpp
 Cpp/PitchShift.hpp
 Cpp/Plugins.inc
 Cpp/Presentation.inc
+Cpp/ReferenceKeyboard.inc
+Cpp/ReferenceTone.hpp
+Cpp/ReferenceToneChecks.inc
 Cpp/TransposePanel.inc
 Cpp/UIChecks.inc
 LICENSE
