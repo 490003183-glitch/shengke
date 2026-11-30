@@ -14,6 +14,7 @@ KeyMap preserveConfirmed(KeyMap automatic, const KeyMap &current, Frame frames);
 KeyMap replaceKeyRange(const KeyMap &, Range removed, Frame inserted);
 KeyMap cropKeyMap(const KeyMap &, Range);
 void confirmKeyRegion(Document &, uint64_t id, MusicalKey, Range);
+bool moveSharedKeyBoundary(Document &, uint64_t leftID, Frame frame);
 MusicalKey dominantKey(const KeyMap &, Range);
 struct PitchOperation {
     Range range;

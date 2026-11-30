@@ -689,8 +689,8 @@
               "one UI undo restores multi-region pitch and original keys");
         for (int i = 0; self.scanningPlugins && i < 500; ++i)
             spin(.02);
-        check(!self.scanningPlugins && self.pluginsMenu.numberOfItems == 6,
-              "Plugins menu contains AU, VST3, VST2 and refresh");
+        check(!self.scanningPlugins && self.pluginsMenu.numberOfItems == 8,
+              "Plugins menu contains searchable list, AU, VST3, VST2 and refresh");
         bool validInventory = true;
         for (NSDictionary *row in self.installedPlugins)
             validInventory &= [row[@"name"] length] > 0 && [row[@"format"] length] > 0;

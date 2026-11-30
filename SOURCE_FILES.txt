@@ -12,6 +12,7 @@ Cpp/Checks.cpp
 Cpp/Core.cpp
 Cpp/Core.hpp
 Cpp/DeviceGainChecks.inc
+Cpp/FeedbackChecks.inc
 Cpp/Icon.mm
 Cpp/KeyAnalysis.cpp
 Cpp/KeyAnalysis.hpp

@@ -95,12 +95,143 @@ static NSArray<NSDictionary *> *pluginInventory(NSArray<NSString *> *roots,
     }];
     return rows;
 }
+@implementation SKPluginBrowser
+- (void)drawRect:(NSRect)dirty {
+    [panelColor() setFill];
+    fill(self.bounds);
+}
+- (instancetype)initWithOwner:(SKApp *)owner {
+    if (self = [super initWithFrame:NSMakeRect(0, 0, 640, 480)]) {
+        self.owner = owner;
+        self.search = [[NSSearchField alloc] initWithFrame:NSMakeRect(18, 434, 604, 28)];
+        self.search.placeholderString = @"搜索插件名称、格式或标识…";
+        self.search.sendsSearchStringImmediately = YES;
+        self.search.sendsWholeSearchString = NO;
+        self.search.target = self;
+        self.search.action = @selector(filterPlugins:);
+        self.search.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+        [self addSubview:self.search];
+        NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(18, 58, 604, 362)];
+        scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        scroll.hasVerticalScroller = YES;
+        scroll.borderType = NSBezelBorder;
+        self.table = [[NSTableView alloc] initWithFrame:scroll.bounds];
+        for (NSArray *column in @[
+                 @[ @"name", @"插件", @350 ], @[ @"format", @"格式", @80 ],
+                 @[ @"version", @"版本", @140 ]
+             ]) {
+            NSTableColumn *c = [[NSTableColumn alloc] initWithIdentifier:column[0]];
+            c.title = column[1];
+            c.width = [column[2] doubleValue];
+            [self.table addTableColumn:c];
+        }
+        self.table.dataSource = self;
+        self.table.delegate = self;
+        self.table.rowHeight = 28;
+        self.table.usesAlternatingRowBackgroundColors = YES;
+        self.table.target = self;
+        self.table.doubleAction = @selector(openSelected:);
+        scroll.documentView = self.table;
+        [self addSubview:scroll];
+        self.summary = field(@"正在读取已安装插件…", 12);
+        self.summary.frame = NSMakeRect(18, 20, 425, 22);
+        self.summary.autoresizingMask = NSViewWidthSizable;
+        self.summary.textColor = NSColor.secondaryLabelColor;
+        [self addSubview:self.summary];
+        NSButton *info =
+            [NSButton buttonWithTitle:@"查看信息…" target:self action:@selector(openSelected:)];
+        info.frame = NSMakeRect(500, 16, 122, 30);
+        info.autoresizingMask = NSViewMinXMargin;
+        [self addSubview:info];
+    }
+    return self;
+}
+- (void)filterPlugins:(id)sender {
+    NSArray<NSString *> *tokens = [self.search.stringValue
+        componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSMutableArray *matches = [NSMutableArray new];
+    for (NSDictionary *row in self.rows) {
+        NSString *format = [row[@"format"] isEqualToString:@"VST"] ? @"VST2" : row[@"format"];
+        NSString *text =
+            [NSString stringWithFormat:@"%@ %@ %@", row[@"name"], format, row[@"identifier"]];
+        BOOL match = YES;
+        for (NSString *token in tokens)
+            if (token.length && ![text localizedStandardContainsString:token]) {
+                match = NO;
+                break;
+            }
+        if (match)
+            [matches addObject:row];
+    }
+    self.visibleRows = matches;
+    [self.table reloadData];
+    self.summary.stringValue = self.owner.scanningPlugins
+                                   ? @"正在读取已安装插件…"
+                                   : [NSString stringWithFormat:@"%lu / %lu 个插件 · 双击查看信息",
+                                                                matches.count, self.rows.count];
+}
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {
+    return self.visibleRows.count;
+}
+- (NSView *)tableView:(NSTableView *)tableView
+    viewForTableColumn:(NSTableColumn *)column
+                   row:(NSInteger)row {
+    NSTextField *cell = [tableView makeViewWithIdentifier:column.identifier owner:self];
+    if (!cell) {
+        cell = field(@"", 12);
+        cell.identifier = column.identifier;
+    }
+    NSString *value = self.visibleRows[row][column.identifier] ?: @"";
+    if ([column.identifier isEqualToString:@"format"] && [value isEqualToString:@"VST"])
+        value = @"VST2";
+    cell.stringValue = value;
+    return cell;
+}
+- (void)openSelected:(id)sender {
+    NSInteger row = self.table.selectedRow;
+    if (row < 0 || row >= NSInteger(self.visibleRows.count))
+        return;
+    NSMenuItem *item = [NSMenuItem new];
+    item.representedObject = self.visibleRows[row];
+    [self.owner pluginInfo:item];
+}
+@end
+static void addPluginListEntry(SKApp *owner) {
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"插件列表…"
+                                                  action:@selector(showPluginList:)
+                                           keyEquivalent:@""];
+    item.target = owner;
+    [owner.pluginsMenu addItem:item];
+    [owner.pluginsMenu addItem:NSMenuItem.separatorItem];
+}
 @implementation SKApp (Plugins)
+- (void)showPluginList:(id)sender {
+    if (!self.pluginPanel) {
+        self.pluginPanel = [[NSPanel alloc]
+            initWithContentRect:NSMakeRect(0, 0, 640, 480)
+                      styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                NSWindowStyleMaskResizable
+                        backing:NSBackingStoreBuffered
+                          defer:NO];
+        self.pluginPanel.title = @"插件列表";
+        self.pluginPanel.releasedWhenClosed = NO;
+        self.pluginPanel.contentMinSize = NSMakeSize(500, 320);
+        self.pluginBrowser = [[SKPluginBrowser alloc] initWithOwner:self];
+        self.pluginPanel.contentView = self.pluginBrowser;
+        [self.pluginPanel center];
+    }
+    self.pluginBrowser.rows = self.installedPlugins ?: @[];
+    [self.pluginBrowser filterPlugins:nil];
+    [self.pluginPanel makeKeyAndOrderFront:nil];
+    [self.pluginPanel makeFirstResponder:self.pluginBrowser.search];
+}
 - (void)refreshPlugins:(id)sender {
     if (self.scanningPlugins)
         return;
     self.scanningPlugins = YES;
     [self.pluginsMenu removeAllItems];
+    addPluginListEntry(self);
+    [self.pluginBrowser filterPlugins:nil];
     NSMenuItem *loading =
         [[NSMenuItem alloc] initWithTitle:@"正在读取已安装插件…" action:nil keyEquivalent:@""];
     [self.pluginsMenu addItem:loading];
@@ -116,6 +247,9 @@ static NSArray<NSDictionary *> *pluginInventory(NSArray<NSString *> *roots,
                 self.installedPlugins = rows;
                 self.scanningPlugins = NO;
                 [self.pluginsMenu removeAllItems];
+                addPluginListEntry(self);
+                self.pluginBrowser.rows = rows;
+                [self.pluginBrowser filterPlugins:nil];
                 for (NSString *format in @[ @"AU", @"VST3", @"VST" ]) {
                     NSMenu *list = [[NSMenu alloc] initWithTitle:format];
                     for (NSDictionary *row in rows)

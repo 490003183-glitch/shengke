@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 check_scope="${1:-}"
 case "$check_scope" in
-  notes|all) ;;
-  *) printf 'Choose the related scope: notes, or explicitly all for the full suite.\n' >&2; exit 2 ;;
+  notes|feedback|plugins|all) ;;
+  *) printf 'Choose the related scope: notes, feedback, plugins, or explicitly all for the full suite.\n' >&2; exit 2 ;;
 esac
 ./scripts/build-lame.sh
 source ./scripts/qm-sources.sh
@@ -21,6 +21,13 @@ case "$check_scope" in
     notes_check_dir="$(mktemp -d "$PWD/.cpp-build/notes-checks.XXXXXX")"
     printf 'Focused check artifacts: %s\n' "$notes_check_dir"
     .cpp-build/UIChecks --notes-checks --render-preview "$notes_check_dir/ui-checked.png"
+    ;;
+  feedback|plugins)
+    feedback_check_dir="$(mktemp -d "$PWD/.cpp-build/feedback-checks.XXXXXX")"
+    printf 'Focused check artifacts: %s\n' "$feedback_check_dir"
+    feedback_flag="--feedback-checks"
+    if [[ "$check_scope" == plugins ]]; then feedback_flag="--plugin-checks"; fi
+    .cpp-build/UIChecks "$feedback_flag" --render-preview "$feedback_check_dir/ui-checked.png"
     ;;
   all) .cpp-build/UIChecks --render-preview "$PWD/.cpp-build/ui-checked.png" ;;
   *) printf 'Unknown UI check scope: %s\n' "$1" >&2; exit 2 ;;

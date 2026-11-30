@@ -1,6 +1,6 @@
 # 声刻 · Shengke
 
-Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.12.0 — C++ development preview.**
+Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.13.0 — C++ development preview.**
 
 声刻是一款 Mac 单文件音频编辑器。编辑、文件读写、调性识别与转调使用 C++17，原生窗口、菜单、拖放和播放录音通过 Objective-C++ 连接 macOS；新应用不编译 Swift。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
 
@@ -14,6 +14,8 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 2. **保存为副本**（⇧⌘S）：在保存窗口选择格式，默认与源文件相同；支持 WAV 16/24/32-bit float、AIFF 24-bit、FLAC、ALAC、AAC 和 MP3。保留采样率/声道，源文件不变。
 3. **删除源文件并保存为 WAV**：原目录写入完整 WAV 24-bit，回读验证通过后将源文件移入废纸篓。
 
+**⌘W / 文件 → 关闭文件** 只关闭当前音频，保留主编辑窗口；未保存修改仍提示保存、取消或放弃。
+
 三个按钮始终保存完整文件。需要独立片段时，选中后按住选区内部拖到 Finder 文件夹，输出 WAV **48 kHz / 24-bit / 立体声**，首尾各加 **15 ms** 淡入淡出；短片段自动缩短淡化长度。
 
 ## 调性识别与转调
@@ -22,7 +24,7 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 
 修正区域右侧提供 **C4–B4 单八度参考音键盘**（A4 = 440 Hz），鼠标按住发声、松开停止，可边听片段边按键核对。参考音使用当前输出声卡、通道及监听音量，不修改音频或自动确认 Key。
 
-单击区间选择音频，双击打开修正浮窗；可试听、指定 Key、输入起止秒数或拖动边界。调性条只显示一行 **1=…**，橙色表示不确定，绿色表示人工确认。例如 C 大调和 A 小调均显示 **1=C**，F# 小调显示 **1=A**；完整大小调信息保留在修正与目标 Key 选择器中。识别采用 QM 的开源 `GetKeyMode` 核心；合成测试不能代表真实歌曲准确率，结果需要试听核对。
+单击区间选择音频，双击打开修正浮窗；可试听、指定 Key、输入起止秒数或拖动边界。悬停在两段分界处显示左右调节指针；松开后自动试听分界后的1秒，末尾0.1秒淡出，仅影响试听。调性条只显示一行 **1=…**，不同完整 Key 使用稳定的不同颜色；虚线边框表示不确定，底部短线表示人工确认，白色边框表示当前选中。例如 C 大调和 A 小调均显示 **1=C**，F# 小调显示 **1=A**；完整大小调信息保留在修正与目标 Key 选择器中。识别采用 QM 的开源 `GetKeyMode` 核心；合成测试不能代表真实歌曲准确率，结果需要试听核对。
 
 **工具 → 执行转调…** 使用 [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch)。独立选择当前选区或整曲，并提供三种方式：
 
@@ -53,7 +55,7 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 
 ## 插件菜单
 
-菜单栏 **插件** 列出本机 AU、VST3、VST2，支持刷新，查看插件名称、版本及位置。AU 来自系统注册列表，VST 来自系统和当前用户的标准插件目录。当前提供已安装插件清单，**尚未实现插件宿主和音频处理**；扫描不加载 VST 二进制或实例化 AU。VST shell 内部子插件、自定义目录和未注册 AU 不保证逐项显示。
+菜单栏 **插件 → 插件列表…** 打开顶部可搜索的 AU/VST3/VST2 列表；可按名称、格式或标识即时筛选，多个关键词同时匹配，双击查看版本及位置。原格式分组和刷新入口保留。AU 来自系统注册列表，VST 来自系统和当前用户的标准插件目录。当前提供已安装插件清单，**尚未实现插件宿主和音频处理**；扫描不加载 VST 二进制或实例化 AU。VST shell 内部子插件、自定义目录和未注册 AU 不保证逐项显示。
 
 ## 编辑与交互
 
@@ -65,7 +67,7 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 - 空格播放/停止；P 或逗号暂停/继续；Shift＋空格从光标到末尾。
 - 淡入淡出、峰值归一化及预听、静音、倒放、反相和本次编辑内的临时标记。
 - 双击标题栏最大化/还原；左右声道峰值、监听音量。
-- 右上角「！」记录使用建议，自动保存到 `~/Library/Application Support/WaveStudio/使用建议.md`。升级只更新版本号，保留旧建议；拖入 Markdown 可追加正文。可直接粘贴图片，在建议框内显示；PNG 附件保存在同目录的 `使用建议附件/`，Markdown 使用相对链接，关闭重开及版本升级保留。文字和图片均不随源码发布，也不会自动上传。
+- 右上角「！」记录使用建议，自动保存到 `~/Library/Application Support/WaveStudio/使用建议.md`。点击编辑框以外的位置会先保存再收起；点击内部继续编辑。升级只更新版本号，保留旧建议；拖入 Markdown 可追加正文。可直接粘贴图片，在建议框内显示；PNG 附件保存在同目录的 `使用建议附件/`，Markdown 使用相对链接，关闭重开及版本升级保留。文字和图片均不随源码发布，也不会自动上传。
 
 [详细使用说明](docs/使用说明.md) · [验证范围与已知限制](docs/VERIFICATION.md) · [参与开发](CONTRIBUTING.md)
 

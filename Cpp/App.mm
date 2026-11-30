@@ -93,10 +93,21 @@ struct ParallelPreviewMeter {
 @property uint64_t dragRegion;
 @property BOOL draggingRight;
 @property Frame dragBoundary;
+- (NSInteger)boundaryAt:(NSPoint)point;
+- (Frame)clampedBoundary:(Frame)frame;
 - (NSString *)view:(NSView *)view
     stringForToolTip:(NSToolTipTag)tag
                point:(NSPoint)point
             userData:(void *)data;
+@end
+@interface SKPluginBrowser : NSView <NSTableViewDataSource, NSTableViewDelegate>
+@property(weak) SKApp *owner;
+@property NSSearchField *search;
+@property NSTableView *table;
+@property NSTextField *summary;
+@property NSArray<NSDictionary *> *rows, *visibleRows;
+- (instancetype)initWithOwner:(SKApp *)owner;
+- (void)filterPlugins:(id)sender;
 @end
 @interface SKWindow : NSWindow
 @property(weak) SKApp *owner;
@@ -249,6 +260,8 @@ struct ParallelPreviewMeter {
 @property NSPopUpButton *pitchMode, *pitchScope;
 @property NSComboBox *pitchSource, *pitchTarget;
 @property NSMenu *pluginsMenu;
+@property NSPanel *pluginPanel;
+@property SKPluginBrowser *pluginBrowser;
 @property BOOL scanningPlugins;
 @property NSArray<NSDictionary *> *installedPlugins;
 @property NSTextField *pitchField, *pitchStatus;
@@ -308,6 +321,9 @@ struct ParallelPreviewMeter {
 - (void)overwrite;
 - (void)showNotes;
 - (BOOL)saveNotes;
+- (BOOL)dismissNotesForEvent:(NSEvent *)event;
+- (void)closeDocument:(id)sender;
+- (void)clearCurrentFile;
 - (void)acceptDrop:(NSURL *)url;
 - (void)perform:(NSString *)text task:(std::function<void()>)task completion:(void (^)(void))done;
 - (void)editWith:(std::function<void(Editor &)>)action;
@@ -365,6 +381,7 @@ struct ParallelPreviewMeter {
 @interface SKApp (Plugins)
 - (void)refreshPlugins:(id)sender;
 - (void)pluginInfo:(NSMenuItem *)sender;
+- (void)showPluginList:(id)sender;
 @end
 
 #ifdef SK_UI_CHECKS
@@ -373,6 +390,9 @@ struct ParallelPreviewMeter {
 @end
 @interface SKApp (NotesChecks)
 - (void)runNotesChecks;
+@end
+@interface SKApp (FeedbackChecks)
+- (void)runFeedbackChecks;
 @end
 #endif
 
@@ -995,6 +1015,7 @@ static NSComboBox *keyPicker(NSRect);
 - (void)refresh {
     [self updateKeyPanel];
     [self.root refresh];
+    [self.window invalidateCursorRectsForView:self.root.keyLane];
 }
 - (void)error:(NSString *)message {
     self.status = @"操作未完成";
@@ -1046,7 +1067,7 @@ static NSComboBox *keyPicker(NSRect);
         else
             path = std::filesystem::path(str(NSHomeDirectory())) /
                    "Library/Application Support/WaveStudio/使用建议.md";
-        notesStore = std::make_unique<Notes>(path, "0.12.0-cpp");
+        notesStore = std::make_unique<Notes>(path, "0.13.0-cpp");
     } catch (const std::exception &e) {
         self.status = ns(e.what());
     }
@@ -1070,10 +1091,14 @@ static NSComboBox *keyPicker(NSRect);
                                          return [s handleKey:e] ? nil : e;
                                      }];
     self.clickMonitor = [NSEvent
-        addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown
+        addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown |
+                                              NSEventMaskOtherMouseDown)
                                      handler:^NSEvent *(NSEvent *e) {
                                          SKApp *s = weak;
-                                         if (s && [s canEdit] && s->editor.pendingDB &&
+                                         if (s && ![s dismissNotesForEvent:e])
+                                             return nil;
+                                         if (s && e.type == NSEventTypeLeftMouseDown &&
+                                             [s canEdit] && s->editor.pendingDB &&
                                              e.window == s.window) {
                                              NSPoint p =
                                                  [s.root.wave.knob convertPoint:e.locationInWindow
@@ -1105,7 +1130,10 @@ static NSComboBox *keyPicker(NSRect);
     [NSTimer scheduledTimerWithTimeInterval:1
                                     repeats:NO
                                       block:^(NSTimer *t) {
-                                          if ([args containsObject:@"--notes-checks"])
+                                          if ([args containsObject:@"--feedback-checks"] ||
+                                              [args containsObject:@"--plugin-checks"])
+                                              [self runFeedbackChecks];
+                                          else if ([args containsObject:@"--notes-checks"])
                                               [self runNotesChecks];
                                           else
                                               [self runUIChecks];
@@ -1223,6 +1251,44 @@ static NSComboBox *keyPicker(NSRect);
     [self confirmDiscard:^{
         [self loadURL:url];
     }];
+}
+- (void)closeDocument:(id)sender {
+    if (NSApp.keyWindow && NSApp.keyWindow != self.window) {
+        [NSApp.keyWindow performClose:sender];
+        return;
+    }
+    if (![self canEdit] || self.activeDrags || ![self saveNotes])
+        return;
+    [self confirmDiscard:^{
+        [self clearCurrentFile];
+    }];
+}
+- (void)clearCurrentFile {
+    [self stop];
+    [self.keyPiano releaseNote];
+    [self.referenceEngine stop];
+    ++keyGeneration;
+    if (keyCancellation)
+        keyCancellation->store(true);
+    keyCancellation.reset();
+    keyProgress.reset();
+    self.analysingKeys = NO;
+    selectedKeyID = 0;
+    [self.keyPanel close];
+    editor.load(Document());
+    source.reset();
+    previousView.reset();
+    self.playhead = 0;
+    self.fileName = @"未打开音频";
+    self.status = @"文件已关闭 · 可继续打开或拖入音频";
+    self.notesOverlay.hidden = YES;
+    for (int c = 0; c < 2; ++c) {
+        meter[c] = holds[c] = 0;
+        clipped[c] = false;
+    }
+    [self.window makeKeyAndOrderFront:nil];
+    [self.window makeFirstResponder:self.root.wave];
+    [self refresh];
 }
 - (void)loadURL:(NSURL *)url {
     [self stop];
@@ -1847,7 +1913,7 @@ static NSComboBox *keyPicker(NSRect);
         v.layer.borderColor = color(1, 1, 1, .18).CGColor;
         v.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         self.notesOverlay = v;
-        NSTextField *title = field(@"使用建议 · v0.12.0", 17);
+        NSTextField *title = field(@"使用建议 · v0.13.0", 17);
         title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         title.frame = NSMakeRect(16, 412, 578, 24);
         [v addSubview:title];
@@ -1883,7 +1949,7 @@ static NSComboBox *keyPicker(NSRect);
         [self.notesText setAccessibilityLabel:@"使用建议正文"];
         scroll.documentView = self.notesText;
         [v addSubview:scroll];
-        self.notesStatus = field(@"已保存 · v0.12.0", 11);
+        self.notesStatus = field(@"已保存 · v0.13.0", 11);
         self.notesStatus.textColor = NSColor.secondaryLabelColor;
         self.notesStatus.frame = NSMakeRect(16, 16, 470, 20);
         [v addSubview:self.notesStatus];
@@ -1907,6 +1973,25 @@ static NSComboBox *keyPicker(NSRect);
         self.notesStatus.stringValue = ns(e.what());
         return NO;
     }
+}
+- (BOOL)dismissNotesForEvent:(NSEvent *)event {
+    if (!self.notesOverlay || self.notesOverlay.hidden)
+        return YES;
+    if (event && event.window == self.window) {
+        NSPoint point = [self.notesOverlay convertPoint:event.locationInWindow fromView:nil];
+        if (NSPointInRect(point, self.notesOverlay.bounds))
+            return YES;
+        // The ! button already toggles the panel. Do not close then reopen it on the same click.
+        point = [self.root.notes convertPoint:event.locationInWindow fromView:nil];
+        if (NSPointInRect(point, self.root.notes.bounds))
+            return YES;
+    }
+    if (![self saveNotes])
+        return NO;
+    self.notesOverlay.hidden = YES;
+    if (self.window.firstResponder == self.notesText)
+        [self.window makeFirstResponder:self.root.wave];
+    return YES;
 }
 - (void)textDidChange:(NSNotification *)note {
     [self saveNotes];
@@ -1956,7 +2041,7 @@ static NSComboBox *keyPicker(NSRect);
     if (tag == 1) {
         [NSApp orderFrontStandardAboutPanelWithOptions:@{
             NSAboutPanelOptionApplicationName : @"声刻 C++",
-            NSAboutPanelOptionApplicationVersion : @"0.12.0 开发预览"
+            NSAboutPanelOptionApplicationVersion : @"0.13.0 开发预览"
         }];
         return;
     }
@@ -2430,9 +2515,11 @@ static NSComboBox *keyPicker(NSRect);
     copy.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     [file addItem:copy];
     [file addItem:[self item:@"删除源文件并保存为 WAV" key:@"" tag:14]];
-    NSMenuItem *close = [[NSMenuItem alloc] initWithTitle:@"关闭窗口"
-                                                   action:@selector(performClose:)
+    NSMenuItem *close = [[NSMenuItem alloc] initWithTitle:@"关闭文件"
+                                                   action:@selector(closeDocument:)
                                             keyEquivalent:@"w"];
+    close.target = self;
+    close.tag = 17;
     [file addItem:close];
     NSMenu *edit = menu(@"编辑");
     for (NSArray *p in @[
@@ -2498,6 +2585,11 @@ static NSComboBox *keyPicker(NSRect);
     NSApp.mainMenu = bar;
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(showPluginList:))
+        return YES;
+    if (item.tag == 17)
+        return (NSApp.keyWindow && NSApp.keyWindow != self.window) ||
+               ([self canEdit] && !self.activeDrags && (source || editor.state.audio.frames()));
     switch (item.tag) {
     case 1:
     case 55:
@@ -2536,6 +2628,7 @@ static NSComboBox *keyPicker(NSRect);
 }
 - (void)applicationDidResignActive:(NSNotification *)notification {
     [self.keyPiano releaseNote];
+    [self dismissNotesForEvent:nil];
 }
 - (BOOL)windowShouldClose:(NSWindow *)window {
     if (window != self.window)
@@ -2590,6 +2683,7 @@ static NSComboBox *keyPicker(NSRect);
 @end
 
 #ifdef SK_UI_CHECKS
+#include "FeedbackChecks.inc"
 #include "NotesChecks.inc"
 #include "UIChecks.inc"
 #endif

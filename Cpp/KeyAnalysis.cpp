@@ -272,6 +272,23 @@ void confirmKeyRegion(Document &d, uint64_t id, MusicalKey key, Range range) {
     it->confirmed = false; // Moving one's own boundaries may release previously confirmed space.
     d.keys = preserveConfirmed(d.keys, fixed, d.frames());
 }
+bool moveSharedKeyBoundary(Document &d, uint64_t leftID, Frame frame) {
+    auto &regions = d.keys.regions;
+    for (size_t i = 0; i + 1 < regions.size(); ++i) {
+        auto &left = regions[i];
+        auto &right = regions[i + 1];
+        if (left.id != leftID || left.range.end != right.range.begin)
+            continue;
+        frame = std::clamp(frame, left.range.begin + 1, right.range.end - 1);
+        if (frame == left.range.end)
+            return false;
+        left.range.end = right.range.begin = frame;
+        // Preserve the explicitly adjusted boundary through subsequent analyses.
+        left.confirmed = right.confirmed = true;
+        return true;
+    }
+    return false;
+}
 MusicalKey dominantKey(const KeyMap &map, Range r) {
     std::array<Frame, 24> lengths{};
     for (auto &s : map.regions)

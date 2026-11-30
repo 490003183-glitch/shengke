@@ -7,6 +7,17 @@ static NSComboBox *keyPicker(NSRect frame) {
     box.completes = YES;
     return box;
 }
+// The color belongs to the full Key, independent of automatic/confirmed status.
+static NSColor *keyColor(MusicalKey key) {
+    if (!key.known())
+        return NSColor.secondaryLabelColor;
+    double hue = fmod(.54 + (key.tonic + (key.minor ? 12 : 0)) * .38196601125, 1.);
+    return [NSColor colorWithCalibratedHue:hue saturation:.62 brightness:.94 alpha:1];
+}
+static Document keyBoundaryPreview(const Document &source, Range range) {
+    Frame fade = std::min<Frame>(range.size(), std::max<Frame>(1, llround(source.rate * .1)));
+    return effect(source, {range.end - fade, range.end}, Effect::FadeOut);
+}
 @implementation SKKeyLane
 - (BOOL)isFlipped {
     return YES;
@@ -27,17 +38,22 @@ static NSComboBox *keyPicker(NSRect frame) {
             std::min(self.bounds.size.width - 12, [self.owner.root.wave xAt:r.range.end]);
         if (right <= left)
             continue;
-        NSColor *accent = r.confirmed          ? mint()
-                          : r.confidence < .35 ? NSColor.systemOrangeColor
-                                               : NSColor.systemBlueColor;
+        NSColor *accent = keyColor(r.key);
         NSRect rect =
             NSMakeRect(left + 1, 3, std::max(1., right - left - 2), self.bounds.size.height - 6);
         [[accent colorWithAlphaComponent:.15] setFill];
         [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:4 yRadius:4] fill];
-        [accent setStroke];
+        [(r.id == self.owner->selectedKeyID ? NSColor.whiteColor : accent) setStroke];
         NSBezierPath *border = [NSBezierPath bezierPathWithRoundedRect:rect xRadius:4 yRadius:4];
         border.lineWidth = r.id == self.owner->selectedKeyID ? 2 : 1;
+        if (!r.confirmed && r.confidence < .35) {
+            CGFloat dash[] = {4, 3};
+            [border setLineDash:dash count:2 phase:0];
+        }
         [border stroke];
+        if (r.confirmed)
+            line(NSMakePoint(left + 7, NSMaxY(rect) - 3),
+                 NSMakePoint(std::min(right - 7, left + 27), NSMaxY(rect) - 3), accent, 2);
         textIn(ns(numberedKey(r.key)), NSMakeRect(left + 7, 8, std::max(1., right - left - 14), 18),
                12, accent, NO, NO, NSTextAlignmentLeft);
         // AppKit does not retain a tooltip owner. The view remains valid for this rectangle;
@@ -75,41 +91,83 @@ static NSComboBox *keyPicker(NSRect frame) {
 - (void)dealloc {
     [self removeAllToolTips];
 }
+- (NSInteger)boundaryAt:(NSPoint)point {
+    if (!NSPointInRect(point, self.bounds))
+        return -1;
+    auto &regions = self.owner->editor.state.audio.keys.regions;
+    NSInteger nearest = -1;
+    double distance = 7;
+    for (size_t i = 0; i + 1 < regions.size(); ++i) {
+        if (regions[i].range.end != regions[i + 1].range.begin)
+            continue;
+        double x = [self.owner.root.wave xAt:regions[i].range.end];
+        double delta = std::abs(point.x - x);
+        if (x >= 48 && x <= self.bounds.size.width - 12 && delta < distance) {
+            nearest = NSInteger(i);
+            distance = delta;
+        }
+    }
+    return nearest;
+}
+- (Frame)clampedBoundary:(Frame)frame {
+    auto &regions = self.owner->editor.state.audio.keys.regions;
+    for (size_t i = 0; i + 1 < regions.size(); ++i)
+        if (regions[i].id == self.dragRegion)
+            return std::clamp(frame, regions[i].range.begin + 1, regions[i + 1].range.end - 1);
+    return frame;
+}
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    auto &regions = self.owner->editor.state.audio.keys.regions;
+    for (size_t i = 0; i + 1 < regions.size(); ++i) {
+        if (regions[i].range.end != regions[i + 1].range.begin)
+            continue;
+        double x = [self.owner.root.wave xAt:regions[i].range.end];
+        if (x >= 48 && x <= self.bounds.size.width - 12)
+            [self addCursorRect:NSMakeRect(x - 6, 0, 12, self.bounds.size.height)
+                         cursor:NSCursor.resizeLeftRightCursor];
+    }
+}
 - (void)mouseDown:(NSEvent *)event {
     if (![self.owner canEdit])
         return;
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
     auto regions = self.owner->editor.state.audio.keys.regions;
     self.dragRegion = 0;
-    for (auto &r : regions) {
-        double a = [self.owner.root.wave xAt:r.range.begin],
-               b = [self.owner.root.wave xAt:r.range.end];
-        if (p.x >= a - 4 && p.x <= b + 4) {
+    NSInteger boundary = [self boundaryAt:p];
+    if (boundary >= 0) {
+        auto &left = regions[size_t(boundary)];
+        [self.owner chooseKeyRegion:left.id];
+        [self.owner stop];
+        self.dragRegion = left.id;
+        self.draggingRight = YES;
+        self.dragBoundary = left.range.end;
+        [NSCursor.resizeLeftRightCursor set];
+        return;
+    }
+    for (auto &r : regions)
+        if (p.x >= [self.owner.root.wave xAt:r.range.begin] &&
+            p.x < [self.owner.root.wave xAt:r.range.end]) {
             [self.owner chooseKeyRegion:r.id];
             if (event.clickCount == 2)
                 [self.owner showKeyAnalysis];
-            if (std::abs(p.x - a) < 6 || std::abs(p.x - b) < 6) {
-                self.dragRegion = r.id;
-                self.draggingRight = std::abs(p.x - b) < std::abs(p.x - a);
-                self.dragBoundary = self.draggingRight ? r.range.end : r.range.begin;
-            }
             break;
         }
-    }
 }
 - (void)mouseDragged:(NSEvent *)event {
     if (!self.dragRegion || ![self.owner canEdit])
         return;
-    self.dragBoundary =
-        [self.owner.root.wave frameAt:[self convertPoint:event.locationInWindow fromView:nil].x];
+    self.dragBoundary = [self
+        clampedBoundary:[self.owner.root.wave
+                            frameAt:[self convertPoint:event.locationInWindow fromView:nil].x]];
+    [NSCursor.resizeLeftRightCursor set];
     self.needsDisplay = YES;
 }
 - (void)mouseUp:(NSEvent *)event {
     if (self.dragRegion)
-        [self.owner moveKeyBoundary:self.dragRegion
-                              frame:self.dragBoundary
-                              right:self.draggingRight];
+        [self.owner moveKeyBoundary:self.dragRegion frame:self.dragBoundary right:YES];
     self.dragRegion = 0;
+    [self.window invalidateCursorRectsForView:self];
     self.needsDisplay = YES;
 }
 - (void)scrollWheel:(NSEvent *)event {
@@ -287,7 +345,7 @@ static NSComboBox *keyPicker(NSRect frame) {
                     self.keyMinimumField.doubleValue = parameters.minimumSeconds;
                     self.keyIndicator.doubleValue = 100;
                     self.keyStatus.stringValue =
-                        [NSString stringWithFormat:@"识别完成 · %lu 个区间；橙色为不确定结果。",
+                        [NSString stringWithFormat:@"识别完成 · %lu 个区间；虚线边框为不确定结果。",
                                                    self->editor.state.audio.keys.regions.size()];
                     self.status = @"调性识别完成 · 点击调性区间选择和核对";
                     if (!self->editor.state.audio.keys.regions.empty()) {
@@ -389,21 +447,32 @@ static NSComboBox *keyPicker(NSRect frame) {
     if (![self canEdit])
         return;
     try {
-        for (auto r : editor.state.audio.keys.regions)
-            if (r.id == identifier) {
-                if ((right ? r.range.end : r.range.begin) == frame)
-                    return;
-                if (right)
-                    r.range.end = frame;
-                else
-                    r.range.begin = frame;
-                Document next = editor.state.audio;
-                confirmKeyRegion(next, identifier, r.key, r.range);
-                editor.commit(std::move(next), r.range, "调整调性边界");
-                [self chooseKeyRegion:identifier];
-                [self refresh];
-                return;
+        Document next = editor.state.audio;
+        uint64_t leftID = identifier;
+        if (!right) {
+            auto &regions = next.keys.regions;
+            for (size_t i = 1; i < regions.size(); ++i)
+                if (regions[i].id == identifier)
+                    leftID = regions[i - 1].id;
+        }
+        if (!moveSharedKeyBoundary(next, leftID, frame))
+            return;
+        Range selected;
+        for (auto &r : next.keys.regions)
+            if (r.id == leftID) {
+                selected = r.range;
+                frame = r.range.end;
             }
+        editor.commit(std::move(next), selected, "调整调性边界");
+        [self chooseKeyRegion:leftID];
+        [self refresh];
+        Range audition{frame, std::min(editor.state.audio.frames(),
+                                       frame + Frame(llround(editor.state.audio.rate)))};
+        if (!audition.empty()) {
+            Document preview = keyBoundaryPreview(editor.state.audio, audition);
+            [self playFrom:audition.begin range:audition document:std::move(preview) preview:YES];
+            self.status = @"分界已调整 · 试听后 1 秒，末尾 0.1 秒淡出";
+        }
     } catch (const std::exception &e) {
         self.status = ns(e.what());
         [self refresh];
