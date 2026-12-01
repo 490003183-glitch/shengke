@@ -1,5 +1,19 @@
 # 声刻 · Shengke
 
+## Windows x64 · 0.20.6
+
+本分支提供 Windows 单文件音频编辑器，包含波形剪辑、Key 识别与修正、移调以及三轨 VST3 分路处理。[下载安装包和对应源码](https://github.com/490003183-glitch/shengke/releases/tag/windows-v0.20.6) · [Windows 使用说明](Windows/Windows说明.md)
+
+从源码构建时，在单独的工作目录中克隆 `windows-port` 分支，进入仓库后使用 PowerShell 7 依次运行以下脚本。工具链和构建产物会写入仓库的上一级目录。
+
+```powershell
+./Windows/FetchTools.ps1
+./Windows/Build.ps1
+./Windows/Package.ps1
+```
+
+## macOS 原版
+
 Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.20.2 — C++ development preview.**
 
 声刻是一款 Mac 单文件音频编辑器。编辑、文件读写、调性识别与转调使用 C++17，原生窗口、菜单、拖放和播放录音通过 Objective-C++ 连接 macOS；新应用不编译 Swift。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
