@@ -1,4 +1,5 @@
 #pragma once
+#include "Automation.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -104,6 +105,8 @@ struct Document {
     Document replace(Range r, std::vector<Piece> insert) const;
     Document crop(Range r) const;
 };
+Peak volumePeak(const Document &, Range, int channel, const AutomationCurve &, Frame origin = 0,
+                double faderDB = 0);
 enum class Effect { Gain, FadeIn, FadeOut, Normalize, Silence, Reverse, Invert };
 float gainMultiplier(Frame frame, Range range, double db, double rate, double fadeMS = 15);
 Document gain(const Document &, Range, double db, double fadeMS = 15);
@@ -119,7 +122,10 @@ Document demo();
 struct State {
     Document audio;
     Range selection;
+    std::shared_ptr<const Document> volumeBase;
+    AutomationCurve volume;
 };
+Document renderVolumeCurve(const State &, const AutomationCurve &);
 struct Edit {
     State state;
     std::string name;
@@ -150,6 +156,8 @@ class Editor {
     void redo();
     void flushGain();
     void adjustGain(double);
+    void setVolumeCurve(AutomationCurve);
+    void commitVolumeCurve(Document, AutomationCurve);
     void copy();
     void cut();
     void remove();

@@ -134,17 +134,17 @@
         check(!a.add.enabled && b.add.enabled, "inserts available on B and C only");
         a.gain.stringValue = @"18";
         [a controlChanged:a.gain];
-        check(branchGraph.tracks[0].gain.value == 18, "track gain accepts +18 dB");
+        check(branchGraph.tracks[0].faderDB == 18, "track gain accepts +18 dB");
         a.gain.stringValue = @"-inf";
         [a controlChanged:a.gain];
-        check(branchGain(branchGraph.tracks[0].gain.value) == 0,
+        check(branchGain(branchGraph.tracks[0].faderDB) == 0,
               "track gain supports exact negative infinity");
         a.gain.stringValue = @"0";
         [a controlChanged:a.gain];
         [self.window makeFirstResponder:a.gain];
         a.gain.currentEditor.string = @"3";
         [self.window makeFirstResponder:b.canvas];
-        check(branchGraph.tracks[0].gain.value == 3,
+        check(branchGraph.tracks[0].faderDB == 3,
               "leaving an edited field commits value without Return");
         a.gain.stringValue = @"30";
         [a controlChanged:a.gain];
@@ -208,7 +208,10 @@
         wait();
         check(self.playing && self.previewing && editor.state.audio.revision == before.revision,
               "three-track audition uses player without modifying editor");
-        auto preview = playback.samples({0, n});
+        auto preview = parallelSource.samples({0, n});
+        auto mixedPreview = [self branchPlaybackSamples:parallelRange];
+        std::copy(mixedPreview.begin(), mixedPreview.end(),
+                  preview.begin() + parallelRange.begin * parallelSource.channels);
         [self stopParallel:nil];
         [self parallelApplyAction:nil];
         wait();

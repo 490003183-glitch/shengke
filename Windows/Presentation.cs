@@ -206,7 +206,11 @@ partial class EditorForm
         footer.Items.Add(formatStatus);
         workspace.Dock = DockStyle.Fill;
         workspace.Controls.Add(split);
-        Controls.Add(workspace);
+        var content = new Panel { Dock = DockStyle.Fill };
+        content.Controls.Add(workspace);
+        BuildLoudnessPanel();
+        content.Controls.Add(loudnessPanel);
+        Controls.Add(content);
         Controls.Add(ribbon);
         Controls.Add(header);
         Controls.Add(transportPanel);
@@ -393,6 +397,7 @@ partial class EditorForm
     {
         if (recording != null || !ConfirmDiscard())
             return;
+        ResetLoudness();
         source = wrapper = "";
         originalFormat = -1;
         demoDocument = true;

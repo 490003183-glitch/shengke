@@ -34,6 +34,8 @@
     "pluginterfaces/vst/vstpresetkeys.h": "95f1ec6fb881669ac309116a7d952f49beebb11c707469873434a0643b7961e4",
     "pluginterfaces/vst/vstpshpack4.h": "b3f7b437dba9075c76bf0c6311b2ef008a3a8c4e2f22e616da64c4d5444685a3",
     "pluginterfaces/vst/vstspeaker.h": "f7942918bc52e78c2f061f77d2d28761f8a7b38a364cc3985bc22da21c8418d4",
-    "pluginterfaces/vst/vsttypes.h": "46594b67f42c9c61f37c64846719549e983962854a363725cf98268d34f2d1e2"
+    "pluginterfaces/vst/vsttypes.h": "46594b67f42c9c61f37c64846719549e983962854a363725cf98268d34f2d1e2",
+    "pluginterfaces/gui/iplugview.h": "024e6c4ea59ba6961bc45431ead6b2a8c60231250b2c181a6de99d62a1cfdc11",
+    "pluginterfaces/base/typesizecheck.h": "99288a4b2191e3edb48f1a365ef2ba29b5c8211b57b08a93ae2ed9416bbdf74e"
   }
 }

@@ -14,7 +14,8 @@ class PitchStream {
 
   public:
     PitchStream(Document, const std::vector<PitchOperation> &, Range gainRange = {},
-                double gainDB = 0, double gainFadeMS = 15);
+                double gainDB = 0, double gainFadeMS = 15,
+                std::function<std::vector<float>(Range)> liveReader = {});
     ~PitchStream();
     std::vector<float> render(Range, const std::function<bool()> &cancelled = {});
     Frame processedFrames() const;

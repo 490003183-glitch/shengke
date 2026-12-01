@@ -1,4 +1,7 @@
 #include "../Cpp/Core.hpp"
+#include "../Cpp/LiveVolume.hpp"
+#include "../Cpp/Loudness.hpp"
+#include "../Cpp/BranchPlayback.hpp"
 #include "../Cpp/KeyAnalysis.hpp"
 #include "../Cpp/PitchShift.hpp"
 #include "../Cpp/PluginHost.hpp"
@@ -43,6 +46,19 @@ void writePCM(const fs::path &p, const std::vector<float> &data) {
 Range range(const Json &j) {
     return {j.at("a"), j.at("b")};
 }
+std::shared_ptr<LiveVolume> liveVolume;
+Frame streamThrough = -1;
+std::optional<AutomationCurve> draftVolume;
+State renderSource;
+Document renderedVolume;
+std::shared_ptr<BranchPlayback> branchPlayback;
+BranchGraph displayGraph;
+Range playbackRange;
+Json curveJSON(const AutomationCurve &c) {
+    Json points = Json::array();
+    for (auto &p : c.points) points.push_back({{"frame", p.frame}, {"value", p.value}});
+    return {{"value",c.value},{"points",points}};
+}
 Json state() {
     auto &d = editor.state.audio;
     Json keys = Json::array(), marks = Json::array();
@@ -69,6 +85,7 @@ Json state() {
             {"span", editor.viewLength},
             {"pendingDB", editor.pendingDB},
             {"dirty", editor.dirty()},
+            {"volume",curveJSON(editor.state.volume)},
             {"undo", editor.canUndo()},
             {"redo", editor.canRedo()},
             {"clipboard", editor.hasClipboard},
@@ -91,10 +108,14 @@ HostedEffect effectSpec(const Json &j) {
     e.path = j.at("path");
     e.name = j.value("name", fs::u8path(e.path).stem().u8string());
     e.identifier = j.value("id", std::string());
+    e.state = j.value("state",std::string());
+    e.controllerState = j.value("controllerState",std::string());
     e.bypass = j.value("bypass", false);
     for (const auto &p : j.value("parameters", Json::array())) {
         EffectParameter param;
         param.id = p.at("id");
+        param.name = p.value("name",std::string());
+        param.unit = p.value("unit",std::string());
         param.minimum = p.at("min");
         param.maximum = p.at("max");
         param.discrete = p.at("discrete");
@@ -103,6 +124,20 @@ HostedEffect effectSpec(const Json &j) {
         e.parameters.push_back(param);
     }
     return e;
+}
+BranchGraph graphSpec(const Json &tracks) {
+    BranchGraph graph;
+    for (int i = 0; i < 3; i++) {
+        auto &t = graph.tracks[i];
+        const auto &s = tracks.at(i);
+        t.faderDB = s.value("faderDB",0.);
+        t.gain = curve(s);
+        t.mute = s.at("mute");
+        t.solo = s.at("solo");
+        for (auto &fx : s.value("effects", Json::array()))
+            t.effects.push_back(effectSpec(fx));
+    }
+    return graph;
 }
 Json worker(const std::string &cmd, const Json &j) {
     if (cmd == "decode") {
@@ -119,10 +154,12 @@ Json worker(const std::string &cmd, const Json &j) {
         }
         return info;
     }
-    if (cmd == "inspect") {
+    if (cmd == "inspect" || cmd == "editPlugin") {
         auto fx = effectSpec(j);
         Json list = Json::array();
-        for (auto &e : inspectHostedEffects(fx, j.at("rate"), j.at("ch"))) {
+        auto effects = cmd == "inspect" ? inspectHostedEffects(fx, j.at("rate"), j.at("ch")) :
+            std::vector<HostedEffect>{editHostedEffect(fx, j.at("rate"), j.at("ch"), j.value("closeAfterSeconds",0.))};
+        for (auto &e : effects) {
             Json params = Json::array();
             for (auto &p : e.parameters)
                 params.push_back({{"id", p.id},
@@ -133,26 +170,29 @@ Json worker(const std::string &cmd, const Json &j) {
                                   {"value", p.curve.value},
                                   {"discrete", p.discrete},
                                   {"auto", p.automatable},
-                                  {"points", Json::array()}});
+                                  {"points", curveJSON(p.curve).at("points")}});
             list.push_back({{"path", e.path},
                             {"id", e.identifier},
                             {"name", e.name},
-                            {"bypass", false},
+                            {"bypass", e.bypass}, {"state", e.state}, {"controllerState", e.controllerState},
                             {"parameters", params}});
         }
         return list;
     }
-    BranchGraph graph;
-    for (int i = 0; i < 3; i++) {
-        auto &t = graph.tracks[i];
-        const auto &s = j.at("tracks").at(i);
-        t.gain = curve(s);
-        t.mute = s.at("mute");
-        t.solo = s.at("solo");
-        for (auto &fx : s.at("effects"))
-            t.effects.push_back(effectSpec(fx));
-    }
+    auto graph = graphSpec(j.at("tracks"));
     auto data = readPCM(path(j.at("input")), j.at("ch"));
+    if (cmd == "stems") {
+        for (int t = 0; t < 3; ++t) {
+            auto g = graph;
+            for (int i=0;i<3;++i) {
+                auto &track=g.tracks[i];
+                track.solo=false; track.mute=i!=t; track.gain={}; track.faderDB=0;
+            }
+            auto stem=renderBranches(data,j.at("rate"),j.at("ch"),g,createHostedProcessor,report,cancelled);
+            writePCM(path(j.at("outputs").at(t)),stem);
+        }
+        return true;
+    }
     writePCM(path(j.at("output")), renderBranches(data, j.at("rate"), j.at("ch"), graph,
                                                   createHostedProcessor, report, cancelled));
     return true;
@@ -178,10 +218,59 @@ std::atomic<int> analysisPercent{0};
 Json command(const Json &j) {
     std::string cmd = j.at("cmd");
     auto &d = editor.state.audio;
-    if (cmd == "decode" || cmd == "inspect" || cmd == "mix")
+    if (cmd == "decode" || cmd == "inspect" || cmd == "mix" || cmd == "stems" || cmd == "editPlugin")
         return worker(cmd, j);
+    if (cmd == "streamClose") { stream.reset(); liveVolume.reset(); return true; }
     if (cmd == "state")
         return state();
+    if (cmd == "branchOpen" || cmd == "branchReplace") {
+        auto stems=std::make_shared<BranchStems>();
+        for (int i=0; i<3; ++i) {
+            (*stems)[i]=readPCM(path(j.at("outputs").at(i)),d.channels);
+            if ((*stems)[i].size()!=size_t(range(j).size())*d.channels)
+                throw std::runtime_error("分路试听缓存长度有误。");
+        }
+        if (cmd=="branchReplace" && branchPlayback) branchPlayback->replace(stems);
+        else {
+            playbackRange=range(j);
+            branchPlayback=std::make_shared<BranchPlayback>(d,playbackRange,stems,graphSpec(j.at("tracks")));
+        }
+        return true;
+    }
+    if (cmd=="branchConfig") { displayGraph=graphSpec(j.at("tracks")); if (branchPlayback) branchPlayback->configure(displayGraph); return true; }
+    if (cmd=="branchClose") { branchPlayback.reset(); return true; }
+    if (cmd=="volumeDraft") {
+        draftVolume=curve(j);
+        if(liveVolume) liveVolume->setCurve(*draftVolume);
+        return true;
+    }
+    if (cmd=="volumeBegin") {
+        if (editor.pendingDB != 0) {
+            editor.flushGain();
+            if(liveVolume) liveVolume->setSource(editor.state.volumeBase ? *editor.state.volumeBase : d,
+                   editor.state.volume,editor.state.selection,editor.pendingDB,editor.gainFadeMS);
+        }
+        renderSource=editor.state; return state();
+    }
+    if (cmd=="volumeRender") {
+        renderedVolume=renderVolumeCurve(renderSource,curve(j)); return true;
+    }
+    if (cmd=="volumeFinish") {
+        if (d.revision == renderSource.audio.revision || (d.frames()==renderSource.audio.frames() && d.channels==renderSource.audio.channels && d.rate==renderSource.audio.rate &&
+            std::equal(d.pieces.begin(),d.pieces.end(),renderSource.audio.pieces.begin(),renderSource.audio.pieces.end(),
+                [](const Piece &a,const Piece &b){return a.asset==b.asset && a.offset==b.offset && a.count==b.count;}))) {
+            renderedVolume.keys=d.keys;
+            renderedVolume.markers=d.markers;
+            editor.commitVolumeCurve(std::move(renderedVolume),curve(j));
+        }
+        draftVolume.reset(); renderSource={}; renderedVolume={};
+        return state();
+    }
+    if (cmd=="volumeCancel") {
+        draftVolume.reset(); renderSource={}; renderedVolume={};
+        if(liveVolume) liveVolume->setCurve(editor.state.volume);
+        return true;
+    }
     if (cmd == "guessBegin") {
         guessInput = d.crop(range(j));
         guessCancelled = false;
@@ -349,6 +438,7 @@ Json command(const Json &j) {
     else if (cmd == "adjustGain") {
         editor.gainFadeMS = j.at("fade");
         editor.adjustGain(j.at("delta"));
+        if (liveVolume) liveVolume->setPending(editor.state.selection,editor.pendingDB,editor.gainFadeMS);
     } else if (cmd == "flush")
         editor.flushGain();
     else if (cmd == "gain")
@@ -432,9 +522,13 @@ Json command(const Json &j) {
             Document preview = d;
             if (j.contains("normalize"))
                 preview = effect(d, r, Effect::Normalize, j.at("normalize"));
-            stream = std::make_unique<PitchStream>(preview, allowedPitchPlan(d, plan),
-                                                   editor.state.selection, editor.pendingDB,
-                                                   editor.gainFadeMS);
+            auto base = editor.state.volumeBase && !j.contains("normalize") ? *editor.state.volumeBase : preview;
+            auto envelope = j.contains("normalize") ? AutomationCurve{} : draftVolume.value_or(editor.state.volume);
+            liveVolume = std::make_shared<LiveVolume>(base,envelope,editor.state.selection,editor.pendingDB,editor.gainFadeMS);
+            streamThrough = -1;
+            auto reader = liveVolume;
+            stream = std::make_unique<PitchStream>(preview, allowedPitchPlan(d, plan), Range{}, 0,
+                                editor.gainFadeMS,[reader](Range r){ return reader->read(r); });
 
         } else if (j.value("mode", std::string("pending")) == "pending" ||
                    std::any_of(plan.begin(), plan.end(),
@@ -465,6 +559,9 @@ extern "C" __declspec(dllexport) int sk_progress() {
 }
 extern "C" __declspec(dllexport) int sk_stream(int64_t at, int frames, float *out) {
     try {
+        if (!stream || !liveVolume) return -1;
+        if (at != streamThrough) liveVolume->seek(at);
+        streamThrough=at+frames;
         auto buffer = stream->render({at, at + frames});
         std::copy(buffer.begin(), buffer.end(), out);
         return frames;
@@ -480,7 +577,8 @@ extern "C" __declspec(dllexport) void sk_peaks(double start, double span, int wi
         Frame b = std::clamp<Frame>(std::max<Frame>(a + 1, Frame(start + span * (x + 1) / width)),
                                     a, end);
         for (int c = 0; c < d.channels; c++) {
-            auto p = a < b ? d.peak({a, b}, c) : Peak{};
+            const auto &base = editor.state.volumeBase ? *editor.state.volumeBase : d;
+            auto p = a >= b ? Peak{} : draftVolume ? volumePeak(base,{a,b},c,*draftVolume) : d.peak({a,b},c);
             auto gain = gainMultiplier((a + b) / 2, editor.state.selection, editor.pendingDB,
                                        d.rate, editor.gainFadeMS);
             *out++ = p.low * gain;
@@ -488,3 +586,35 @@ extern "C" __declspec(dllexport) void sk_peaks(double start, double span, int wi
         }
     }
 }
+
+extern "C" __declspec(dllexport) void sk_branch_peaks(int index,int64_t origin,double start,double span,int width,float *out) {
+    const auto &document=editor.state.audio;
+    const auto &track=displayGraph.tracks.at(index);
+    for(int x=0;x<width;++x) {
+        auto a=std::clamp<Frame>(Frame(start+span*x/width),0,document.frames());
+        auto b=std::clamp<Frame>(std::max(a+1,Frame(start+span*(x+1)/width)),a,document.frames());
+        auto p=volumePeak(document,{a,b},0,track.gain,origin,track.faderDB);
+        for(int c=1;c<document.channels;++c) p.add(volumePeak(document,{a,b},c,track.gain,origin,track.faderDB));
+        *out++=p.low; *out++=p.high;
+    }
+}
+extern "C" __declspec(dllexport) int sk_branch_stream(int64_t at,int frames,float *out,float *peaks) {
+    try {
+        std::array<float,3> peak{};
+        auto values=branchPlayback->read({playbackRange.begin+at,playbackRange.begin+at+frames},peak);
+        std::copy(values.begin(),values.end(),out);
+        std::copy(peak.begin(),peak.end(),peaks);
+        return frames;
+    } catch (...) { return -1; }
+}
+extern "C" __declspec(dllexport) void *sk_meter_new(int rate,int channels) {
+    try { return new LoudnessMeter(rate,channels); } catch(...) { return nullptr; }
+}
+extern "C" __declspec(dllexport) void sk_meter_free(LoudnessMeter *m) { delete m; }
+extern "C" __declspec(dllexport) void sk_meter_feed(LoudnessMeter *m,const float *data,int frames,double *values) {
+    if (!m) return;
+    m->add(data,frames);
+    auto r=m->get();
+    values[0]=r.seconds; values[1]=r.momentary; values[2]=r.shortTerm; values[3]=r.integrated;
+}
+extern "C" __declspec(dllexport) void sk_meter_reset(LoudnessMeter *m) { if(m) m->reset(0); }

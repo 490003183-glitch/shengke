@@ -73,6 +73,18 @@ static class Native
     public static extern void sk_cancel(int flag);
     [DllImport("ShengkeEngine.dll")]
     public static extern int sk_progress();
+    [DllImport("ShengkeEngine.dll")]
+    public static extern void sk_branch_peaks(int track, long origin, double start, double span, int width, [Out] float[] peaks);
+    [DllImport("ShengkeEngine.dll")]
+    public static extern int sk_branch_stream(long start, int frames, [Out] float[] samples, [Out] float[] peaks);
+    [DllImport("ShengkeEngine.dll")]
+    public static extern IntPtr sk_meter_new(int rate, int channels);
+    [DllImport("ShengkeEngine.dll")]
+    public static extern void sk_meter_free(IntPtr meter);
+    [DllImport("ShengkeEngine.dll")]
+    public static extern void sk_meter_feed(IntPtr meter, float[] samples, int frames, [Out] double[] values);
+    [DllImport("ShengkeEngine.dll")]
+    public static extern void sk_meter_reset(IntPtr meter);
     public static object Call(string cmd, params object[] fields)
     {
         var d = J.Obj(fields);

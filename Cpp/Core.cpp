@@ -91,6 +91,39 @@ Peak Document::peak(Range r, int c) const {
         out.add(p.asset->peak({p.offset, p.offset + p.count}, c));
     return out;
 }
+// Conservative display envelope at overview scales; exact samples when zoomed in.
+// Subdivide at nodes so a peak is never amplified with an unrelated section's gain.
+Peak volumePeak(const Document &d, Range r, int c, const AutomationCurve &curve, Frame origin,
+                double faderDB) {
+    Peak out;
+    if (r.empty())
+        return out;
+    double trim = branchGain(faderDB);
+    if (r.size() <= 256) {
+        auto data = d.samples(r);
+        for (Frame f = r.begin; f < r.end; ++f) {
+            float v = float(data[(f - r.begin) * d.channels + c] * trim *
+                            curveGain(curve.at(f - origin)));
+            out.add({v, v});
+        }
+        return out;
+    }
+    Frame begin = r.begin;
+    auto append = [&](Frame end) {
+        if (end <= begin)
+            return;
+        auto peak = d.peak({begin, end}, c);
+        double gain = trim * std::max(curveGain(curve.at(begin - origin)),
+                                      curveGain(curve.at(end - 1 - origin)));
+        out.add({float(peak.low * gain), float(peak.high * gain)});
+        begin = end;
+    };
+    for (const auto &p : curve.points)
+        if (p.frame + origin > begin && p.frame + origin < r.end)
+            append(p.frame + origin);
+    append(r.end);
+    return out;
+}
 Document Document::replace(Range r, std::vector<Piece> insert) const {
     check(r);
     Document out = *this;
@@ -304,7 +337,17 @@ void Editor::commit(Document d, Range r, std::string name) {
     d.check(r);
     undo_.push_back({state, std::move(name)});
     redo_.clear();
-    state = {std::move(d), r};
+    // Key/marker-only edits keep an editable compensation curve. Audio edits bake it
+    // into the result and start a fresh zero line, preventing double application.
+    bool sameAudio = d.pieces.size() == state.audio.pieces.size() && d.rate == state.audio.rate &&
+                     d.channels == state.audio.channels;
+    for (size_t i = 0; sameAudio && i < d.pieces.size(); ++i) {
+        const auto &a = d.pieces[i], &b = state.audio.pieces[i];
+        sameAudio = a.asset == b.asset && a.offset == b.offset && a.count == b.count;
+    }
+    auto base = sameAudio ? state.volumeBase : nullptr;
+    auto curve = sameAudio ? state.volume : AutomationCurve{};
+    state = {std::move(d), r, std::move(base), std::move(curve)};
     clampView();
 }
 void Editor::undo() {
@@ -339,6 +382,66 @@ void Editor::flushGain() {
 void Editor::adjustGain(double db) {
     if (!state.selection.empty())
         pendingDB = std::clamp(pendingDB + db, -60., 24.);
+}
+Document renderVolumeCurve(const State &state, const AutomationCurve &curve) {
+    if (!state.audio.frames())
+        return state.audio;
+    Frame previous = -1;
+    auto valid = [](double v) { return std::isfinite(v) && v >= branchSilenceDB && v <= 18; };
+    if (!valid(curve.value))
+        throw std::runtime_error("音量补偿超出范围。");
+    for (const auto &p : curve.points) {
+        if (p.frame <= previous || p.frame >= state.audio.frames() || !valid(p.value))
+            throw std::runtime_error("音量补偿节点无效。");
+        previous = p.frame;
+    }
+    auto base = state.volumeBase ? state.volumeBase : std::make_shared<const Document>(state.audio);
+    // Retain unchanged pieces in undo history. Moving a local node must not
+    // allocate another full-song audio buffer for every gesture.
+    std::vector<Frame> boundaries{0, base->frames() - 1};
+    for (const auto &p : state.volume.points)
+        boundaries.push_back(p.frame);
+    for (const auto &p : curve.points)
+        boundaries.push_back(p.frame);
+    std::sort(boundaries.begin(), boundaries.end());
+    boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
+    Range changed{base->frames(), 0};
+    for (size_t i = 0; i < boundaries.size(); ++i) {
+        Frame a = boundaries[i], b = i + 1 < boundaries.size() ? boundaries[i + 1] : a;
+        if (state.volume.at(a) != curve.at(a) || state.volume.at(b) != curve.at(b)) {
+            changed.begin = std::min(changed.begin, a);
+            changed.end = std::max(changed.end, b + 1);
+        }
+    }
+    auto next = state.audio;
+    if (changed.end > changed.begin) {
+        auto data = base->samples(changed);
+        for (Frame f = changed.begin; f < changed.end; ++f) {
+            double g = curveGain(curve.at(f));
+            for (int c = 0; c < base->channels; ++c)
+                data[(f - changed.begin) * base->channels + c] *= g;
+        }
+        auto clip = Document::from(base->rate, base->channels, std::move(data));
+        next = state.audio.replace(changed, clip.pieces);
+    } else {
+        next.revision = sk::revision++;
+    }
+    next.markers = state.audio.markers;
+    next.keys = state.audio.keys;
+    return next;
+}
+void Editor::commitVolumeCurve(Document next, AutomationCurve curve) {
+    auto base = state.volumeBase ? state.volumeBase : std::make_shared<const Document>(state.audio);
+    commit(std::move(next), state.selection, "音量补偿线");
+    state.volumeBase = std::move(base);
+    state.volume = std::move(curve);
+}
+void Editor::setVolumeCurve(AutomationCurve curve) {
+    flushGain();
+    if (state.audio.frames()) {
+        auto next = renderVolumeCurve(state, curve);
+        commitVolumeCurve(std::move(next), std::move(curve));
+    }
 }
 void Editor::copy() {
     flushGain();

@@ -56,6 +56,7 @@
                 self->selectedKeyID = 0;
                 [self.keyTargetPopover close];
                 self->editor.load((*result)->audio);
+                self->loudnessReading = {}; self->loudnessDisplayEpoch = 0;
                 self->source = std::move((*result)->source);
                 self->previousView.reset();
                 for (int c = 0; c < 2; ++c) {

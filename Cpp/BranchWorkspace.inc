@@ -1,16 +1,34 @@
+#include "BranchPreset.hpp"
 @interface SKBranchCanvas : NSView
 @property(weak) SKApp *owner;
 @property NSInteger track, dragging;
+@property NSTrackingArea *automationTracking;
+- (void)automationCursor:(NSEventModifierFlags)flags;
 - (AutomationCurve *)curve;
 - (double)minimum;
 - (double)maximum;
 - (Frame)frameAt:(double)x;
+@end
+@interface SKBranchMeter : NSView
+@property float level;
+@end
+@implementation SKBranchMeter
+- (void)drawRect:(NSRect)rect {
+    [color(.25, .28, .30) setFill]; fill(self.bounds);
+    double db = self.level > 0 ? 20 * log10(self.level) : -60;
+    double height = self.bounds.size.height * std::clamp((db + 60) / 60, 0., 1.);
+    [(self.level >= 1 ? NSColor.systemRedColor : self.level > .707 ? NSColor.systemYellowColor : mint()) setFill];
+    fill(NSMakeRect(0, 0, self.bounds.size.width, height));
+}
 @end
 @interface SKBranchTrack : NSView
 @property(weak) SKApp *owner;
 @property NSInteger index, effect, parameter;
 @property NSTextField *title, *gain;
 @property NSButton *solo, *mute, *add, *remove, *bypass;
+@property NSButton *edit;
+@property NSSlider *fader;
+@property SKBranchMeter *meter;
 @property NSPopUpButton *inserts, *automation;
 @property SKBranchCanvas *canvas;
 - (instancetype)initWithOwner:(SKApp *)owner index:(NSInteger)index;
@@ -21,8 +39,30 @@
 @property(weak) SKApp *owner;
 @property NSTextField *title, *hint;
 @property NSButton *listen, *stop, *apply, *cancel;
+@property NSButton *savePreset, *loadPreset;
 @property NSScrollView *trackScroll;
 @property NSView *trackContent;
+@end
+
+@interface SKBranchFader : NSSlider
+@end
+@implementation SKBranchFader
+- (void)scrollWheel:(NSEvent *)event {
+    if (!self.enabled)
+        return;
+    double amount = (event.modifierFlags & NSEventModifierFlagShift) ? .1 : 1.;
+    double db = branchGainAtPosition(self.doubleValue);
+    if (event.scrollingDeltaY != 0)
+        self.doubleValue = branchGainPosition(db + (event.scrollingDeltaY > 0 ? amount : -amount));
+    [self sendAction:self.action to:self.target];
+}
+- (void)mouseDown:(NSEvent *)event {
+    if (event.clickCount == 2 && self.enabled) {
+        self.doubleValue = .5;
+        [self sendAction:self.action to:self.target];
+    } else
+        [super mouseDown:event];
+}
 @end
 
 static double branchNumber(NSString *text, bool gain) {
@@ -42,6 +82,23 @@ static NSString *branchValue(double v, bool gain) {
     return gain && v <= branchSilenceDB ? @"−∞" : [NSString stringWithFormat:@"%.3f", v];
 }
 @implementation SKBranchCanvas
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (self.automationTracking) [self removeTrackingArea:self.automationTracking];
+    self.automationTracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingCursorUpdate |
+                NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+        owner:self userInfo:nil];
+    [self addTrackingArea:self.automationTracking];
+}
+- (void)mouseEntered:(NSEvent *)e { [self automationCursor:e.modifierFlags]; }
+- (void)mouseMoved:(NSEvent *)e { [self automationCursor:e.modifierFlags]; }
+- (void)cursorUpdate:(NSEvent *)e { [self automationCursor:e.modifierFlags]; }
+- (void)flagsChanged:(NSEvent *)e { [self automationCursor:e.modifierFlags]; }
+- (void)mouseExited:(NSEvent *)e { [NSCursor.arrowCursor set]; }
+- (void)automationCursor:(NSEventModifierFlags)flags {
+    [(flags & NSEventModifierFlagOption) ? automationEraserCursor() : NSCursor.arrowCursor set];
+}
 - (BOOL)acceptsFirstResponder {
     return YES;
 }
@@ -78,13 +135,14 @@ static NSString *branchValue(double v, bool gain) {
         0, self.owner->parallelRange.size() - 1);
 }
 - (double)yAt:(double)v {
-    return 18 + (v - [self minimum]) / ([self maximum] - [self minimum]) *
-                    (self.bounds.size.height - 44);
+    double position = [self parameter] ? (v - [self minimum]) / ([self maximum] - [self minimum])
+                                       : branchGainPosition(v);
+    return 18 + position * (self.bounds.size.height - 44);
 }
 - (double)valueAt:(double)y {
-    double v = std::clamp([self minimum] + (y - 18) / (self.bounds.size.height - 44) *
-                                               ([self maximum] - [self minimum]),
-                          [self minimum], [self maximum]);
+    double position = std::clamp((y - 18) / (self.bounds.size.height - 44), 0., 1.);
+    double v = [self parameter] ? [self minimum] + position * ([self maximum] - [self minimum])
+                                : branchGainAtPosition(position);
     if ([self parameter] && [self parameter]->discrete)
         v = std::round(v);
     return v;
@@ -102,9 +160,10 @@ static NSString *branchValue(double v, bool gain) {
     for (int x = 8; x < w - 8; ++x) {
         Frame a = [self frameAt:x] + range.begin,
               b = std::min(range.end, std::max(a + 1, [self frameAt:x + 1] + range.begin));
-        auto peak = source.peak({a, b}, 0);
+        const auto &track = self.owner->branchGraph.tracks[self.track];
+        auto peak = volumePeak(source, {a, b}, 0, track.gain, range.begin, track.faderDB);
         if (source.channels > 1)
-            peak.add(source.peak({a, b}, 1));
+            peak.add(volumePeak(source, {a, b}, 1, track.gain, range.begin, track.faderDB));
         [wave moveToPoint:NSMakePoint(x, mid + std::clamp(double(peak.low), -1., 1.) * mid * .82)];
         [wave lineToPoint:NSMakePoint(x, mid + std::clamp(double(peak.high), -1., 1.) * mid * .82)];
     }
@@ -167,20 +226,35 @@ static NSString *branchValue(double v, bool gain) {
     [self.window makeFirstResponder:self];
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
     self.dragging = [self hitPoint:p];
-    if (self.dragging < 0 && event.clickCount == 2 &&
+    if (event.modifierFlags & NSEventModifierFlagOption) {
+        if (self.dragging >= 0) {
+            [self.owner branchSelectTrack:self.track point:self.dragging];
+            [self removePoint:nil];
+        }
+        self.dragging = -1;
+        return;
+    }
+    bool onLine = p.x >= 8 && p.x <= self.bounds.size.width - 8 &&
+                  std::abs([self yAt:[self curve]->at([self frameAt:p.x])] - p.y) <= 6;
+    if (self.dragging < 0 && (onLine || event.clickCount == 2) &&
         (![self parameter] || [self parameter]->automatable)) {
         auto *c = [self curve];
         Frame frame = [self frameAt:p.x];
-        c->put(frame, [self valueAt:p.y]);
+        c->put(frame, onLine ? c->at(frame) : [self valueAt:p.y]);
         for (size_t i = 0; i < c->points.size(); ++i)
             if (c->points[i].frame == frame)
                 self.dragging = i;
-        [self.owner branchChanged];
+        if ([self parameter])
+            [self.owner branchEffectsChanged];
+        else
+            [self.owner branchChanged];
     }
-    if (self.owner.playing || self.owner.paused)
+    if ((self.owner.playing || self.owner.paused) && self.dragging < 0)
         [self.owner stopParallel:nil];
-    self.owner->branchCursor = [self frameAt:p.x];
-    self.owner.playhead = self.owner->parallelRange.begin + self.owner->branchCursor;
+    if (!self.owner.playing && !self.owner.paused) {
+        self.owner->branchCursor = [self frameAt:p.x];
+        self.owner.playhead = self.owner->parallelRange.begin + self.owner->branchCursor;
+    }
     [self.owner.root refreshTransport];
     [self.owner branchSelectTrack:self.track point:self.dragging];
 }
@@ -198,8 +272,11 @@ static NSString *branchValue(double v, bool gain) {
     auto &point = curve->points[self.dragging];
     point.frame = std::clamp([self frameAt:p.x], lo, hi);
     point.value = [self valueAt:p.y];
-    self.owner->branchCursor = point.frame;
-    [self.owner branchChanged];
+    if (!self.owner.playing && !self.owner.paused) self.owner->branchCursor = point.frame;
+    if ([self parameter])
+        [self.owner branchEffectsChanged];
+    else
+        [self.owner branchChanged];
     [self.owner branchSelectTrack:self.track point:self.dragging];
 }
 - (void)mouseUp:(NSEvent *)event {
@@ -210,14 +287,20 @@ static NSString *branchValue(double v, bool gain) {
     NSInteger i = self.owner.branchSelectedPoint;
     if (i >= 0 && i < NSInteger(c->points.size()))
         c->points.erase(c->points.begin() + i);
-    [self.owner branchChanged];
+    if ([self parameter])
+        [self.owner branchEffectsChanged];
+    else
+        [self.owner branchChanged];
     [self.owner branchSelectTrack:self.track point:-1];
 }
 - (void)clearPoints:(id)sender {
     auto *c = [self curve];
     c->value = c->at(self.owner->branchCursor);
     c->points.clear();
-    [self.owner branchChanged];
+    if ([self parameter])
+        [self.owner branchEffectsChanged];
+    else
+        [self.owner branchChanged];
     [self.owner branchSelectTrack:self.track point:-1];
 }
 - (void)rightMouseDown:(NSEvent *)event {
@@ -291,7 +374,7 @@ static NSString *branchValue(double v, bool gain) {
         self.gain.cell.sendsActionOnEndEditing = YES;
         self.gain.target = self;
         self.gain.action = @selector(controlChanged:);
-        self.gain.toolTip = @"轨道音量：−∞ 至 +18 dB；已有音量自动化时在光标处设置节点";
+        self.gain.toolTip = @"轨道推子：−∞ 至 +18 dB；独立于音量补偿线，随分路预制保存";
         self.inserts = [[NSPopUpButton alloc] init];
         self.inserts.target = self;
         self.inserts.action = @selector(insertSelected:);
@@ -304,13 +387,28 @@ static NSString *branchValue(double v, bool gain) {
         self.remove.tag = i;
         self.bypass =
             [NSButton checkboxWithTitle:@"旁通" target:self action:@selector(controlChanged:)];
+        self.edit = [NSButton buttonWithTitle:@"编辑" target:owner action:@selector(branchEdit:)];
+        self.edit.tag = i;
+        self.edit.toolTip = @"打开效果器原生界面；关闭后保留设置并更新试听";
+        self.fader = [[SKBranchFader alloc] init];
+        self.fader.minValue = 0;
+        self.fader.maxValue = 1;
+        self.fader.doubleValue = .5;
+        self.fader.continuous = YES;
+        self.fader.vertical = YES;
+        self.fader.numberOfTickMarks = 3;
+        self.fader.target = self;
+        self.fader.action = @selector(controlChanged:);
+        self.fader.toolTip = @"轨道推子 · 中间 0 dB · 双击归零 · 滚轮调节，Shift 精调";
+        self.meter = [SKBranchMeter new];
+        self.meter.toolTip = @"轨道输出电平 · 效果器、补偿线、推子和 Mute/Solo 之后";
         self.canvas = [SKBranchCanvas new];
         self.canvas.owner = owner;
         self.canvas.track = i;
         self.canvas.dragging = -1;
         for (NSView *v in @[
                  self.title, self.solo, self.mute, self.gain, self.inserts, self.automation,
-                 self.add, self.remove, self.bypass, self.canvas
+                 self.add, self.remove, self.bypass, self.edit, self.fader, self.meter, self.canvas
              ])
             [self addSubview:v];
         [self refresh];
@@ -325,23 +423,30 @@ static NSString *branchValue(double v, bool gain) {
     self.mute.frame = NSMakeRect(215, h - 32, 62, 24);
     self.gain.frame = NSMakeRect(12, h - 69, 94, 26);
     self.bypass.frame = NSMakeRect(193, h - 68, 80, 25);
-    self.inserts.frame = NSMakeRect(12, h - 106, 180, 28);
-    self.add.frame = NSMakeRect(195, h - 105, 37, 27);
-    self.remove.frame = NSMakeRect(235, h - 105, 37, 27);
+    self.inserts.frame = NSMakeRect(12, h - 106, 150, 28);
+    self.add.frame = NSMakeRect(166, h - 105, 31, 27);
+    self.remove.frame = NSMakeRect(199, h - 105, 31, 27);
+    self.edit.frame = NSMakeRect(232, h - 105, 46, 27);
     self.automation.frame = NSMakeRect(12, h - 142, 260, 28);
-    self.canvas.frame = NSMakeRect(286, 6, self.bounds.size.width - 292, h - 12);
+    self.fader.frame = NSMakeRect(286, 22, 28, h - 40);
+    self.meter.frame = NSMakeRect(330, 22, 2 / std::max(1., self.window.backingScaleFactor), h - 40);
+    self.canvas.frame = NSMakeRect(336, 6, self.bounds.size.width - 342, h - 12);
 }
 - (void)drawRect:(NSRect)dirty {
     [panelColor() setFill];
     [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:8 yRadius:8] fill];
     label(@"dB", NSMakePoint(112, self.bounds.size.height - 64), 12, secondary());
+    label(@"+18", NSMakePoint(308, self.bounds.size.height - 22), 8, secondary());
+    label(@"0", NSMakePoint(314, self.bounds.size.height / 2), 9, secondary());
+    label(@"−∞", NSMakePoint(308, 14), 9, secondary());
 }
 - (void)refresh {
     auto &t = self.owner->branchGraph.tracks[self.index];
     self.solo.state = t.solo ? NSControlStateValueOn : NSControlStateValueOff;
     self.mute.state = t.mute ? NSControlStateValueOn : NSControlStateValueOff;
     if (!self.gain.currentEditor)
-        self.gain.stringValue = branchValue(t.gain.at(self.owner->branchCursor), true);
+        self.gain.stringValue = branchValue(t.faderDB, true);
+    self.fader.doubleValue = branchGainPosition(t.faderDB);
     [self.inserts removeAllItems];
     for (auto &e : t.effects)
         [self.inserts addItemWithTitle:ns(e.name)];
@@ -356,11 +461,12 @@ static NSString *branchValue(double v, bool gain) {
                                                                           : NSControlStateValueOff;
     for (NSControl *c in @[
              self.solo, self.mute, self.gain, self.inserts, self.automation, self.add, self.remove,
-             self.bypass
+             self.bypass, self.edit, self.fader
          ])
         c.enabled = !self.owner.branchBusy;
     self.add.enabled = self.index > 0 && !self.owner.branchBusy;
     self.remove.enabled = self.bypass.enabled = self.effect >= 0 && !self.owner.branchBusy;
+    self.edit.enabled = self.effect >= 0 && !self.owner.branchBusy;
     self.inserts.enabled = self.index > 0 && !t.effects.empty() && !self.owner.branchBusy;
     NSInteger count =
         1 + (self.effect >= 0 ? NSInteger(t.effects[self.effect].parameters.size()) : 0);
@@ -371,7 +477,7 @@ static NSString *branchValue(double v, bool gain) {
 - (void)rebuildParameters {
     auto &t = self.owner->branchGraph.tracks[self.index];
     [self.automation removeAllItems];
-    [self.automation addItemWithTitle:@"自动化 · 轨道音量"];
+    [self.automation addItemWithTitle:@"音量补偿线"];
     if (self.effect >= 0 && self.effect < NSInteger(t.effects.size()))
         for (auto &p : t.effects[self.effect].parameters) {
             [self.automation addItemWithTitle:ns(p.name + (p.unit.empty() ? "" : " · " + p.unit))];
@@ -402,16 +508,17 @@ static NSString *branchValue(double v, bool gain) {
             t.mute = self.mute.state == NSControlStateValueOn;
         else if (sender == self.bypass && self.effect >= 0)
             t.effects[self.effect].bypass = self.bypass.state == NSControlStateValueOn;
-        else if (sender == self.gain) {
-            double v = branchNumber(self.gain.stringValue, true);
+        else if (sender == self.gain || sender == self.fader) {
+            double v = sender == self.fader ? branchGainAtPosition(self.fader.doubleValue)
+                                            : branchNumber(self.gain.stringValue, true);
             if (v < branchSilenceDB || v > 18)
                 throw std::runtime_error("轨道音量请输入 −∞ 至 +18 dB。");
-            if (t.gain.points.empty())
-                t.gain.value = v;
-            else
-                t.gain.put(self.owner->branchCursor, v);
+            t.faderDB = v;
         }
-        [self.owner branchChanged];
+        if (sender == self.bypass)
+            [self.owner branchEffectsChanged];
+        else
+            [self.owner branchChanged];
         [self.owner branchSelectTrack:self.index point:-1];
     } catch (const std::exception &e) {
         self.owner.branchInputInvalid = YES;
@@ -428,7 +535,9 @@ static NSString *branchValue(double v, bool gain) {
 - (void)layout {
     [super layout];
     double w = self.bounds.size.width, h = self.bounds.size.height;
-    self.title.frame = NSMakeRect(22, h - 34, w - 44, 27);
+    self.title.frame = NSMakeRect(22, h - 34, w - 330, 27);
+    self.savePreset.frame = NSMakeRect(w - 280, h - 37, 138, 30);
+    self.loadPreset.frame = NSMakeRect(w - 137, h - 37, 115, 30);
     self.hint.frame = NSMakeRect(22, h - 57, w - 44, 21);
     self.trackScroll.frame = NSMakeRect(12, 112, w - 24, h - 170);
     double row = std::max(152., self.trackScroll.contentSize.height / 3);
@@ -459,6 +568,9 @@ static NSString *branchValue(double v, bool gain) {
     parallelSource = editor.state.audio;
     parallelRange = editor.effective();
     branchGraph = BranchGraph{};
+    branchStems.reset();
+    branchPreviousStems.reset();
+    branchStemsDirty = true;
     branchCursor = 0;
     branchViewStart = 0;
     branchViewLength = parallelRange.size();
@@ -483,7 +595,13 @@ static NSString *branchValue(double v, bool gain) {
     v.trackScroll.documentView = v.trackContent;
     [v addSubview:v.trackScroll];
     v.title = field(@"分路处理 · A 原声 / B、C 效果轨", 20);
-    v.hint = field(@"双击曲线加点 · 拖动调整 · 右键删点 · 滚轮缩放 · Shift 横移     B、C "
+    v.savePreset =
+        [NSButton buttonWithTitle:@"保存分路预制" target:self action:@selector(branchSavePreset:)];
+    v.loadPreset =
+        [NSButton buttonWithTitle:@"载入分路预制" target:self action:@selector(branchLoadPreset:)];
+    [v addSubview:v.savePreset];
+    [v addSubview:v.loadPreset];
+    v.hint = field(@"单击曲线加点 · 拖动调整 · ⌥点击删点 · 滚轮缩放 · Shift 横移     B、C "
                    @"默认静音，插入效果后可取消 Mute",
                    11);
     v.hint.textColor = secondary();
@@ -495,7 +613,7 @@ static NSString *branchValue(double v, bool gain) {
         [self.branchTracks addObject:row];
         [v.trackContent addSubview:row];
     }
-    self.branchPointLabel = field(@"轨道音量 · 时间（秒） / 数值（dB）", 12);
+    self.branchPointLabel = field(@"音量补偿 · 时间（秒） / 数值（dB）", 12);
     self.branchPointTime = [[NSTextField alloc] init];
     self.branchPointValue = [[NSTextField alloc] init];
     for (NSTextField *f in @[ self.branchPointTime, self.branchPointValue ]) {
@@ -546,7 +664,7 @@ static NSString *branchValue(double v, bool gain) {
     auto *parameter = [row.canvas parameter];
     self.branchPointLabel.stringValue = [NSString
         stringWithFormat:@"%@ · %@%@ · 时间（原音频秒） / 数值%@", row.title.stringValue,
-                         parameter ? ns(parameter->name) : @"轨道音量",
+                         parameter ? ns(parameter->name) : @"音量补偿",
                          valid                   ? @" · 已选节点"
                          : curve->points.empty() ? @" · 基值"
                                                  : @" · 光标位置",
@@ -560,7 +678,8 @@ static NSString *branchValue(double v, bool gain) {
         r.canvas.needsDisplay = YES;
         if (!r.gain.currentEditor)
             r.gain.stringValue =
-                branchValue(branchGraph.tracks[r.index].gain.at(branchCursor), true);
+                branchValue(branchGraph.tracks[r.index].faderDB, true);
+        r.fader.doubleValue = branchGainPosition(branchGraph.tracks[r.index].faderDB);
     }
 }
 - (void)branchPointChanged:(id)sender {
@@ -594,7 +713,10 @@ static NSString *branchValue(double v, bool gain) {
         for (size_t i = 0; i < curve->points.size(); ++i)
             if (curve->points[i].frame == f)
                 next = i;
-        [self branchChanged];
+        if ([row.canvas parameter])
+            [self branchEffectsChanged];
+        else
+            [self branchChanged];
         [self branchSelectTrack:self.branchSelectedTrack point:next];
     } catch (const std::exception &e) {
         self.branchInputInvalid = YES;
@@ -603,11 +725,21 @@ static NSString *branchValue(double v, bool gain) {
 }
 - (void)branchChanged {
     self.branchInputInvalid = NO;
-    if (self.previewing)
-        [self stop];
-    self.parallelStatus.stringValue = @"参数已修改 · 可试听后应用";
+    branchMixer.configure(branchGraph, parallelSource.rate);
+    if (branchAudio) branchAudio->configure(branchGraph);
+    self.parallelStatus.stringValue =
+        self.playing ? @"正在试听 · 混音调整实时生效，尚未应用" : @"参数已修改 · 可试听后应用";
     for (SKBranchTrack *row in self.branchTracks)
         [row refresh];
+}
+- (void)branchEffectsChanged {
+    branchStemsDirty = true;
+    [self branchChanged];
+    if ((self.playing || self.paused) && branchLivePlayback) {
+        // Keep old audio and transport running until the replacement stems are complete.
+        [self renderBranchesApply:NO];
+    } else
+        branchStems.reset();
 }
 - (void)setParallelControlsEnabled:(BOOL)enabled {
     self.branchBusy = !enabled;
@@ -616,18 +748,30 @@ static NSString *branchValue(double v, bool gain) {
     self.parallelApply.enabled = enabled;
     self.parallelAuditions[0].enabled = enabled;
     self.branchPointTime.enabled = self.branchPointValue.enabled = enabled;
+    SKBranchWorkspace *workspace = (SKBranchWorkspace *)self.branchWorkspace;
+    workspace.savePreset.enabled = workspace.loadPreset.enabled = enabled;
     [self.root refresh];
 }
 - (void)refreshParallelMeters {
     if (!self.branchWorkspace)
         return;
+    for (SKBranchTrack *row in self.branchTracks) {
+        row.meter.level = self.playing ? branchMeter[row.index] : 0;
+        row.meter.needsDisplay = YES;
+    }
     if (parallelProgress)
         self.branchIndicator.doubleValue = parallelProgress->load();
     if (self.previewing && self.playing) {
         branchCursor =
             std::clamp<Frame>(self.playhead - parallelRange.begin, 0, parallelRange.size() - 1);
-        for (SKBranchTrack *r in self.branchTracks)
+        for (SKBranchTrack *r in self.branchTracks) {
             r.canvas.needsDisplay = YES;
+            if (!r.gain.currentEditor) {
+                double gain = branchGraph.tracks[r.index].faderDB;
+                r.gain.stringValue = branchValue(gain, true);
+                r.fader.doubleValue = branchGainPosition(gain);
+            }
+        }
     }
 }
 - (void)branchInsert:(id)sender {
@@ -734,7 +878,7 @@ static NSString *branchValue(double v, bool gain) {
                 SKBranchTrack *row = (SKBranchTrack *)self.branchTracks[track];
                 row.effect = self->branchGraph.tracks[track].effects.size() - 1;
                 row.parameter = -1;
-                [self branchChanged];
+                [self branchEffectsChanged];
                 [self branchSelectTrack:track point:-1];
                 self.parallelStatus.stringValue = @"效果器已插入 · 取消轨道 Mute 后可听到处理声";
             });
@@ -750,7 +894,7 @@ static NSString *branchValue(double v, bool gain) {
     if (row.effect >= 0 && row.effect < NSInteger(effects.size()))
         effects.erase(effects.begin() + row.effect);
     row.parameter = -1;
-    [self branchChanged];
+    [self branchEffectsChanged];
     [self branchSelectTrack:track point:-1];
 }
 - (void)parallelAudition:(id)sender {
@@ -758,7 +902,15 @@ static NSString *branchValue(double v, bool gain) {
         [self stopParallel:nil];
         return;
     }
-    [self renderBranchesApply:NO];
+    if (branchStems && !branchStemsDirty && !self.branchBusy) {
+        [self playFrom:parallelRange.begin + branchCursor
+                  range:parallelRange
+               document:parallelSource
+                preview:YES
+            pendingKeys:NO];
+        self.parallelStatus.stringValue = @"正在试听三轨混合 · 未修改原音频";
+    } else
+        [self renderBranchesApply:NO];
 }
 - (void)branchTransport:(NSInteger)tag {
     if (!self.branchWorkspace)
@@ -797,7 +949,9 @@ static NSString *branchValue(double v, bool gain) {
     [self.window makeFirstResponder:nil];
     if (self.branchInputInvalid)
         return;
-    [self stop];
+    BOOL replacing = !apply && branchLivePlayback && (self.playing || self.paused);
+    if (!replacing)
+        [self stop];
     [self setParallelControlsEnabled:NO];
     self.parallelStatus.stringValue = apply ? @"正在处理三轨…" : @"正在准备三轨试听…";
     auto cancel = std::make_shared<std::atomic<bool>>(false);
@@ -809,8 +963,9 @@ static NSString *branchValue(double v, bool gain) {
     Range range = parallelRange;
     Frame cursor = branchCursor;
     auto output = std::make_shared<Document>();
+    auto stems = std::make_shared<BranchStems>();
     NSDictionary *request = @{
-        @"operation" : @"render",
+        @"operation" : apply ? @"render" : @"stems",
         @"rate" : @(originalAudio.rate),
         @"channels" : @(originalAudio.channels),
         @"frames" : @(range.size()),
@@ -824,7 +979,11 @@ static NSString *branchValue(double v, bool gain) {
                 auto job = pluginJob(
                     request, input, [progress](double p) { progress->store(p); },
                     [cancel] { return cancel->load(); });
-                if (job.audio == input) {
+                if (!apply) {
+                    for (int i = 0; i < 3; ++i)
+                        (*stems)[i].assign(job.audio.begin() + i * input.size(),
+                                           job.audio.begin() + (i + 1) * input.size());
+                } else if (job.audio == input) {
                     *output = originalAudio;
                 } else {
                     Frame fade =
@@ -876,11 +1035,19 @@ static NSString *branchValue(double v, bool gain) {
                     if (saveTag)
                         [self command:@(saveTag)];
                 } else {
-                    [self playFrom:range.begin + cursor
-                              range:range
-                           document:*output
-                            preview:YES
-                        pendingKeys:NO];
+                    self->branchStemsDirty = false;
+                    if (replacing && self->branchLivePlayback && (self.playing || self.paused)) {
+                        if (self->branchAudio) self->branchAudio->replace(stems);
+                        self->branchStems = stems;
+                    } else {
+                        self->branchStems = stems;
+                        self->branchPreviousStems.reset();
+                        [self playFrom:range.begin + cursor
+                                  range:range
+                               document:originalAudio
+                                preview:YES
+                            pendingKeys:NO];
+                    }
                     self.parallelStatus.stringValue = @"正在试听三轨混合 · 未修改原音频";
                 }
             });
@@ -913,8 +1080,211 @@ static NSString *branchValue(double v, bool gain) {
     self.branchTracks = nil;
     self.branchSaveTag = 0;
     parallelSource = Document();
+    branchStems.reset();
+    branchPreviousStems.reset();
     self.panelOpen = NO;
     [self refresh];
     [self.window makeFirstResponder:self.root.wave];
+}
+- (std::vector<float>)branchPlaybackSamples:(Range)range {
+    Frame offset = range.begin - parallelRange.begin;
+    auto values = branchMixer.mix(*branchStems, parallelSource.channels, offset, range.size(), &branchBufferPeaks);
+    if (branchPreviousStems) {
+        std::array<float, 3> oldPeaks{};
+        auto old = branchPreviousMixer.mix(*branchPreviousStems, parallelSource.channels, offset,
+                                           range.size(), &oldPeaks);
+        for (int t = 0; t < 3; ++t) branchBufferPeaks[t] = std::max(branchBufferPeaks[t], oldPeaks[t]);
+        int fade = std::max(1, int(parallelSource.rate * .015));
+        for (Frame f = 0; f < range.size() && branchStemFade > 0; ++f, --branchStemFade) {
+            double blend = 1. - double(branchStemFade) / fade;
+            for (int c = 0; c < parallelSource.channels; ++c) {
+                size_t i = f * parallelSource.channels + c;
+                values[i] = float(old[i] * (1 - blend) + values[i] * blend);
+            }
+        }
+        if (!branchStemFade)
+            branchPreviousStems.reset();
+    }
+    auto dry = parallelSource.samples(range);
+    Frame fade = std::min<Frame>(llround(parallelSource.rate * .015), parallelRange.size() / 2);
+    for (Frame f = 0; f < range.size(); ++f) {
+        Frame local = offset + f, edge = fade;
+        if (parallelRange.begin > 0 && local < fade)
+            edge = local;
+        if (parallelRange.end < parallelSource.frames() && local >= parallelRange.size() - fade)
+            edge = std::min(edge, parallelRange.size() - 1 - local);
+        double mix =
+            edge < fade ? (fade > 1 ? .5 - .5 * std::cos(M_PI * edge / (fade - 1)) : 0) : 1;
+        for (int c = 0; c < parallelSource.channels; ++c) {
+            size_t i = f * parallelSource.channels + c;
+            values[i] = float(dry[i] * (1 - mix) + values[i] * mix);
+        }
+    }
+    return values;
+}
+- (void)branchEdit:(id)sender {
+    NSInteger track = [sender tag];
+    if (self.branchBusy || track < 1 || track > 2)
+        return;
+    SKBranchTrack *row = (SKBranchTrack *)self.branchTracks[track];
+    NSInteger index = row.effect;
+    if (index < 0 || index >= NSInteger(branchGraph.tracks[track].effects.size()))
+        return;
+    [self.window makeFirstResponder:nil];
+    if (self.branchInputInvalid)
+        return;
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    parallelCancellation = cancel;
+    uint64_t token = ++parallelGeneration;
+    auto result = std::make_shared<HostedEffect>();
+    NSDictionary *request = @{
+        @"operation" : @"edit",
+        @"effect" : effectJSON(branchGraph.tracks[track].effects[index]),
+        @"rate" : @(parallelSource.rate),
+        @"channels" : @(parallelSource.channels)
+    };
+    [self setParallelControlsEnabled:NO];
+    self.parallelStatus.stringValue = @"效果器编辑中 · 关闭效果器窗口后更新试听与预制";
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            NSString *error = nil;
+            try {
+                *result = effectFromJSON(pluginJob(request, {}, {}, [cancel] {
+                                             return cancel->load();
+                                         }).metadata[@"effect"]);
+            } catch (const std::exception &e) {
+                error = ns(e.what());
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (token != self->parallelGeneration || !self.branchWorkspace)
+                    return;
+                self->parallelCancellation.reset();
+                [self setParallelControlsEnabled:YES];
+                [self.window makeKeyAndOrderFront:nil];
+                if (error) {
+                    self.parallelStatus.stringValue = error;
+                    return;
+                }
+                self->branchGraph.tracks[track].effects[index] = *result;
+                [row rebuildParameters];
+                [self branchEffectsChanged];
+                [self branchSelectTrack:track point:-1];
+            });
+        }
+    });
+}
+- (NSURL *)branchPresetDirectory {
+    NSString *base =
+        self.renderPath
+            ? self.renderPath.stringByDeletingLastPathComponent
+            : [NSHomeDirectory()
+                  stringByAppendingPathComponent:@"Library/Application Support/WaveStudio"];
+    NSURL *url =
+        [NSURL fileURLWithPath:[base stringByAppendingPathComponent:@"分路预制"] isDirectory:YES];
+    [[NSFileManager defaultManager] createDirectoryAtURL:url
+                             withIntermediateDirectories:YES
+                                              attributes:nil
+                                                   error:nil];
+    return url;
+}
+- (void)branchSavePreset:(id)sender {
+    if (self.branchBusy)
+        return;
+    [self.window makeFirstResponder:nil];
+    if (self.branchInputInvalid)
+        return;
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.title = @"保存分路预制";
+    panel.message = @"保存三轨推子、Solo/Mute、效果器顺序、完整状态和旁通。";
+    panel.nameFieldStringValue = @"分路预制";
+    panel.directoryURL = [self branchPresetDirectory];
+    panel.allowedContentTypes = @[ [UTType typeWithFilenameExtension:@"skbranch"] ?: UTTypeData ];
+    panel.canCreateDirectories = YES;
+    if ([panel runModal] != NSModalResponseOK)
+        return;
+    NSError *error = nil;
+    NSData *data = [NSJSONSerialization
+        dataWithJSONObject:branchPresetJSON(branchGraph, parallelRange.size(), parallelSource.rate)
+                   options:NSJSONWritingPrettyPrinted
+                     error:&error];
+    if (!data || ![data writeToURL:panel.URL options:NSDataWritingAtomic error:&error])
+        self.parallelStatus.stringValue = error.localizedDescription ?: @"分路预制保存失败";
+    else
+        self.parallelStatus.stringValue =
+            [@"分路预制已保存 · " stringByAppendingString:panel.URL.lastPathComponent];
+}
+- (void)branchLoadPreset:(id)sender {
+    if (self.branchBusy)
+        return;
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.title = @"载入分路预制";
+    panel.message = @"载入推子和效果器设置，保留当前音频的补偿线；点击应用才修改音频。";
+    panel.directoryURL = [self branchPresetDirectory];
+    panel.allowedContentTypes = @[ [UTType typeWithFilenameExtension:@"skbranch"] ?: UTTypeData ];
+    panel.allowsMultipleSelection = NO;
+    if ([panel runModal] != NSModalResponseOK)
+        return;
+    try {
+        NSNumber *bytes = nil;
+        [panel.URL getResourceValue:&bytes forKey:NSURLFileSizeKey error:nil];
+        if (bytes.unsignedLongLongValue > 128 * 1024 * 1024)
+            throw std::runtime_error("分路预制文件过大。");
+        NSData *data = [NSData dataWithContentsOfURL:panel.URL];
+        auto next = branchPresetFromJSON(
+            data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil,
+            parallelRange.size());
+        // Keep all current settings if any required plugin can no longer be loaded.
+        [self validateBranchPreset:next];
+    } catch (const std::exception &e) {
+        self.parallelStatus.stringValue = ns(e.what());
+    }
+}
+- (void)validateBranchPreset:(BranchGraph)next {
+    [self setParallelControlsEnabled:NO];
+    self.parallelStatus.stringValue = @"正在读取分路预制及效果器…";
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    parallelCancellation = cancel;
+    uint64_t token = ++parallelGeneration;
+    double rate = parallelSource.rate;
+    int channels = parallelSource.channels;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            NSString *error = nil;
+            try {
+                for (const auto &t : next.tracks)
+                    for (const auto &e : t.effects)
+                        pluginJob(
+                            @{
+                                @"operation" : @"inspect",
+                                @"effect" : effectJSON(e),
+                                @"rate" : @(rate),
+                                @"channels" : @(channels)
+                            },
+                            {}, {}, [cancel] { return cancel->load(); });
+            } catch (const std::exception &e) {
+                error = ns(e.what());
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (token != self->parallelGeneration || !self.branchWorkspace)
+                    return;
+                self->parallelCancellation.reset();
+                [self setParallelControlsEnabled:YES];
+                if (error) {
+                    self.parallelStatus.stringValue = error;
+                    return;
+                }
+                self->branchGraph = applyBranchPreset(next, self->branchGraph);
+                for (SKBranchTrack *row in self.branchTracks) {
+                    row.effect = row.parameter = -1;
+                    [row refresh];
+                    [row rebuildParameters];
+                }
+                [self branchEffectsChanged];
+                [self branchSelectTrack:0 point:-1];
+                if (!self.branchBusy)
+                    self.parallelStatus.stringValue = @"分路预制已载入 · 尚未应用";
+            });
+        }
+    });
 }
 @end

@@ -2,6 +2,9 @@
 #include "AudioFile.hpp"
 #include "BranchGraph.hpp"
 #include "Core.hpp"
+#include "LiveVolume.hpp"
+#include "PlaybackFeed.hpp"
+#include "BranchPlayback.hpp"
 #include "EncryptedAudio.hpp"
 #include "KeyAnalysis.hpp"
 #include "PeakProtection.hpp"
@@ -73,11 +76,7 @@ static void line(NSPoint a, NSPoint b, NSColor *c, CGFloat width = 1) {
 static void symbol(NSString *, NSRect, NSColor *);
 static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAlignment);
 @class SKApp, SKWave, SKRoot, SKKnob;
-struct PlaybackMeter {
-    Frame begin, end;
-    double reduction;
-    float peaks[2];
-};
+#include "AutomationCursor.inc"
 @interface SKPiano : NSView
 @property(weak) SKApp *owner;
 @property NSInteger pressedNote;
@@ -124,9 +123,15 @@ struct PlaybackMeter {
 @property CGFloat lastY;
 @property NSTextField *fadeField;
 @end
-@interface SKWave : NSView <NSDraggingDestination, NSDraggingSource>
+@interface SKWave : NSView <NSDraggingDestination, NSDraggingSource> {
+    AutomationCurve volumeDraft;
+    BOOL volumeEditing, volumeChanged, volumeEraseGesture;
+    NSInteger volumePoint, volumeLane;
+}
 @property(weak) SKApp *owner;
 @property BOOL overview;
+@property NSTrackingArea *automationTracking;
+- (void)automationCursor:(NSEventModifierFlags)flags;
 @property SKKnob *knob;
 @property NSPoint downPoint;
 @property BOOL panning, edge, exportCandidate, selecting, draggingFile;
@@ -172,6 +177,11 @@ struct PlaybackMeter {
 @end
 @interface SKSliderCell : NSSliderCell
 @end
+@interface SKLoudnessView : NSView
+@property(weak) SKApp *owner;
+@property NSButton *reset;
+- (void)resetReading:(id)sender;
+@end
 @interface SKRoot : NSView
 @property(weak) SKApp *owner;
 @property SKWave *wave, *overview;
@@ -188,6 +198,7 @@ struct PlaybackMeter {
 @property NSScrollView *inspectorScroll;
 @property SKInspector *inspector;
 @property SKMeter *meters;
+@property SKLoudnessView *loudnessView;
 @property SKBusyOverlay *busyOverlay;
 @property NSMutableArray<NSView *> *selectionControls, *markerControls;
 @property NSInteger selectedMarkerIndex;
@@ -222,10 +233,15 @@ struct PlaybackMeter {
     std::optional<Source> source;
     std::unique_ptr<Notes> notesStore;
     Document playback;
+    std::shared_ptr<LiveVolume> liveVolume;
+    std::shared_ptr<PlaybackFeed> playbackFeed;
+    LoudnessReading loudnessReading;
+    uint64_t loudnessDisplayEpoch;
+    std::shared_ptr<BranchPlayback> branchAudio;
     std::optional<Frame> keyAuditionOrigin;
     std::shared_ptr<PitchStream> keyStream;
     std::shared_ptr<std::atomic<bool>> keyPlaybackCancellation;
-    bool keyRenderPending, keyPlaybackStarted, keyPlaybackMode;
+    bool keyRenderPending, keyPlaybackStarted, keyPlaybackMode, playbackDrained;
     Range keyGainRange;
     double keyGainDB, keyGainFadeMS;
     Frame keyMeterFrames;
@@ -233,6 +249,8 @@ struct PlaybackMeter {
 #ifdef SK_UI_CHECKS
     std::vector<float> keyScheduledSamples;
     bool keyRenderedOffMain;
+    std::vector<float> volumeScheduledSamples;
+    bool volumeRenderedOffMain;
 #endif
     Range playRange;
     Frame scheduled, origin, lastMeterElapsed;
@@ -262,6 +280,13 @@ struct PlaybackMeter {
     std::shared_ptr<std::atomic<double>> parallelProgress;
     uint64_t parallelGeneration;
     BranchGraph branchGraph;
+    std::shared_ptr<BranchStems> branchStems, branchPreviousStems;
+    BranchMixer branchMixer, branchPreviousMixer;
+    int branchStemFade;
+    bool branchLivePlayback;
+    std::array<float, 3> branchBufferPeaks;
+    std::array<float, 3> branchMeter;
+    bool branchStemsDirty;
     Frame branchCursor;
     double branchViewStart, branchViewLength;
 }
@@ -327,6 +352,7 @@ struct PlaybackMeter {
 @property BOOL requestingRecordingPermission;
 @property NSURL *recordingURL;
 @property NSTimer *timer;
+@property BOOL volumeCommitPending;
 @property NSString *fileName;
 @property NSString *status;
 @property BOOL busy, playing, paused, recording, loop, muted, previewing, panelOpen, allowQuit,
@@ -341,6 +367,7 @@ struct PlaybackMeter {
 @property NSPopUpButton *formatPicker;
 @property NSString *previousExtension;
 @property id keyMonitor;
+@property id modifierMonitor;
 @property id clickMonitor;
 @property NSString *renderPath;
 @property Frame keyboardAnchor, keyboardHead;
@@ -366,7 +393,7 @@ struct PlaybackMeter {
               preview:(BOOL)preview
           pendingKeys:(BOOL)pendingKeys;
 - (void)fillPlayback;
-- (void)fillKeyPlayback;
+- (void)syncPlaybackStatus;
 - (void)select:(Range)range;
 - (void)flushGain;
 - (void)loadURL:(NSURL *)url;
@@ -411,6 +438,11 @@ struct PlaybackMeter {
 - (void)refreshParallelMeters;
 - (void)setParallelControlsEnabled:(BOOL)enabled;
 - (void)branchChanged;
+- (void)branchEffectsChanged;
+- (void)branchEdit:(id)sender;
+- (void)branchSavePreset:(id)sender;
+- (void)branchLoadPreset:(id)sender;
+- (std::vector<float>)branchPlaybackSamples:(Range)range;
 - (void)branchInsert:(id)sender;
 - (void)branchRemove:(id)sender;
 - (void)branchPointChanged:(id)sender;
@@ -421,6 +453,21 @@ struct PlaybackMeter {
 @end
 
 #ifdef SK_UI_CHECKS
+@interface SKApp (LoudnessControlChecks)
+- (void)runLoudnessControlChecks;
+@end
+@interface SKApp (PlaybackChecks)
+- (void)runPlaybackChecks;
+@end
+@interface SKApp (LiveVolumeChecks)
+- (void)runLiveVolumeChecks;
+@end
+@interface SKApp (GainControlChecks)
+- (void)runGainControlChecks;
+@end
+@interface SKApp (BranchControlChecks)
+- (void)runBranchControlChecks;
+@end
 @interface SKApp (BranchChecks)
 - (void)runBranchWorkspaceChecks;
 @end
@@ -675,6 +722,7 @@ struct PlaybackMeter {
 }
 @end
 @implementation SKWave
+#include "WaveVolume.inc"
 - (instancetype)initWithFrame:(NSRect)r {
     if (self = [super initWithFrame:r]) {
         self.clipsToBounds = YES;
@@ -735,7 +783,10 @@ struct PlaybackMeter {
     [color(.065, .081, .10) setFill];
     fill(self.bounds);
     auto &a = self.owner->editor;
-    auto &d = a.state.audio;
+    SKWave *mainWave = self.owner.root.wave;
+    BOOL drafting = mainWave->volumeEditing;
+    const auto &draft = mainWave->volumeDraft;
+    const auto &d = drafting && a.state.volumeBase ? *a.state.volumeBase : a.state.audio;
     double left = [self left], w = [self plotWidth], right = self.bounds.size.width - 12;
     double top = self.overview ? 7 : 34, bottom = self.bounds.size.height - (self.overview ? 7 : 8);
     if (!d.frames()) {
@@ -830,6 +881,7 @@ struct PlaybackMeter {
                 float value =
                     data[size_t(f - first) * d.channels + c] *
                     gainMultiplier(f, a.state.selection, a.pendingDB, d.rate, a.gainFadeMS);
+                if (drafting) value *= curveGain(draft.at(f));
                 NSPoint p = NSMakePoint([self xAt:f], center - value * amp);
                 if (f == first)
                     [path moveToPoint:p];
@@ -850,9 +902,10 @@ struct PlaybackMeter {
                                                                 (pixel + 1) / w * [self length])));
                 if (first >= last)
                     continue;
-                auto peak = d.peak({first, last}, c);
+                auto peak = drafting ? volumePeak(d, {first, last}, c, draft)
+                                          : d.peak({first, last}, c);
                 if (self.overview && d.channels == 2)
-                    peak.add(d.peak({first, last}, 1));
+                    peak.add(drafting ? volumePeak(d, {first, last}, 1, draft) : d.peak({first, last}, 1));
                 float gain = gainMultiplier((first + last) / 2, a.state.selection, a.pendingDB,
                                             d.rate, a.gainFadeMS);
                 double hi = std::clamp(center - peak.high * gain * amp, y + 4, y + height - 4),
@@ -863,6 +916,7 @@ struct PlaybackMeter {
         [path stroke];
         [NSGraphicsContext restoreGraphicsState];
     }
+    [self drawVolume];
     for (auto &m : d.markers) {
         double x = [self xAt:m.frame];
         if (x < left || x > right)
@@ -907,10 +961,30 @@ struct PlaybackMeter {
     }
     [self updateKnob];
 }
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (self.automationTracking) [self removeTrackingArea:self.automationTracking];
+    self.automationTracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingCursorUpdate |
+                NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+        owner:self userInfo:nil];
+    [self addTrackingArea:self.automationTracking];
+}
+- (void)mouseEntered:(NSEvent *)e { [self automationCursor:e.modifierFlags]; }
+- (void)mouseMoved:(NSEvent *)e { [self automationCursor:e.modifierFlags]; }
+- (void)cursorUpdate:(NSEvent *)e { [self automationCursor:e.modifierFlags]; }
+- (void)flagsChanged:(NSEvent *)e { [self automationCursor:e.modifierFlags]; }
+- (void)mouseExited:(NSEvent *)e { [NSCursor.arrowCursor set]; }
+- (void)automationCursor:(NSEventModifierFlags)flags {
+    if (self.overview) return;
+    NSPoint p = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+    if (!self.knob.hidden && NSPointInRect(p, self.knob.frame)) [NSCursor.resizeUpDownCursor set];
+    else [(flags & NSEventModifierFlagOption) ? automationEraserCursor() : NSCursor.IBeamCursor set];
+}
 - (void)resetCursorRects {
     [super resetCursorRects];
     if (!self.overview) {
-        [self addCursorRect:self.bounds cursor:NSCursor.IBeamCursor];
+        [self addCursorRect:self.bounds cursor:(NSEvent.modifierFlags & NSEventModifierFlagOption) ? automationEraserCursor() : NSCursor.IBeamCursor];
         if (!self.knob.hidden)
             [self addCursorRect:self.knob.frame cursor:NSCursor.resizeUpDownCursor];
     }
@@ -922,6 +996,7 @@ struct PlaybackMeter {
     }
     if (![self.owner canEdit] || !self.owner->editor.state.audio.frames())
         return;
+    if (!self.overview && [self beginVolume:event]) return;
     [self.window makeFirstResponder:self];
     [self.owner flushGain];
     [self.owner stop];
@@ -980,6 +1055,8 @@ struct PlaybackMeter {
                                  }];
 }
 - (void)mouseDragged:(NSEvent *)e {
+    if (volumeEraseGesture) return;
+    if (volumeEditing) { [self dragVolume:e]; return; }
     if (![self.owner canEdit] || self.draggingFile)
         return;
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
@@ -1028,6 +1105,8 @@ struct PlaybackMeter {
     }
 }
 - (void)mouseUp:(NSEvent *)e {
+    if (volumeEraseGesture) { volumeEraseGesture = NO; return; }
+    if (volumeEditing) { [self finishVolume]; return; }
     [self.autoScrollTimer invalidate];
     self.autoScrollTimer = nil;
     if (self.exportCandidate && !self.draggingFile)
@@ -1066,6 +1145,7 @@ struct PlaybackMeter {
     if (![self.owner canEdit])
         return;
     [self.window makeFirstResponder:self];
+    if ([self volumeMenu:e]) return;
     if (!self.owner->editor.state.selection.empty()) {
         [NSMenu popUpContextMenu:[self selectionMenu] withEvent:e forView:self];
         return;
@@ -1155,6 +1235,7 @@ struct PlaybackMeter {
 @end
 
 #include "Presentation.inc"
+#include "LoudnessView.inc"
 
 static NSComboBox *keyPicker(NSRect);
 // The panel view is shared by the modeless Key inspector; include order is intentional.
@@ -1206,12 +1287,14 @@ static NSComboBox *keyPicker(NSRect);
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, 24) inView:sender];
 }
 - (BOOL)canEdit {
-    return !self.busy && !self.recording && !self.panelOpen;
+    return !self.busy && !self.recording && !self.panelOpen && !self.volumeCommitPending;
 }
 - (void)refresh {
     // A pending gain belongs BEFORE pitch/limiting, like the committed edit. Never
     // amplify already-protected playback buffers after the limiter.
-    if (keyStream && (self.playing || self.paused) &&
+    if (liveVolume && playback.revision == editor.state.audio.revision)
+        liveVolume->setPending(editor.state.selection, editor.pendingDB, editor.gainFadeMS);
+    if (keyStream && !liveVolume && (self.playing || self.paused) &&
         playback.revision == editor.state.audio.revision &&
         (keyGainDB != editor.pendingDB || keyGainFadeMS != editor.gainFadeMS ||
          keyGainRange.begin != editor.state.selection.begin ||
@@ -1223,7 +1306,7 @@ static NSComboBox *keyPicker(NSRect);
         [self playFrom:cursor range:range document:playback preview:preview pendingKeys:YES];
         keyAuditionOrigin = auditionOrigin;
         if (paused) {
-            [self.player pause];
+            if (playbackFeed) playbackFeed->setPaused(true); else [self.player pause];
             self.paused = YES;
             self.playing = NO;
         }
@@ -1249,6 +1332,7 @@ static NSComboBox *keyPicker(NSRect);
     self.follow = YES;
     self.volume = 1;
     editor.load(Document());
+    loudnessReading = {}; loudnessDisplayEpoch = 0;
     NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
     NSUInteger render = [args indexOfObject:@"--render-preview"];
     if (render != NSNotFound && render + 1 < args.count)
@@ -1282,7 +1366,7 @@ static NSComboBox *keyPicker(NSRect);
         else
             path = std::filesystem::path(str(NSHomeDirectory())) /
                    "Library/Application Support/WaveStudio/使用建议.md";
-        notesStore = std::make_unique<Notes>(path, "0.20.2-cpp");
+        notesStore = std::make_unique<Notes>(path, "0.23.0-cpp");
     } catch (const std::exception &e) {
         self.status = ns(e.what());
     }
@@ -1292,6 +1376,7 @@ static NSComboBox *keyPicker(NSRect);
                                                    block:^(NSTimer *t) {
                                                        [weak tick];
                                                    }];
+    [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
     self.keyMonitor = [NSEvent
         addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
                                      handler:^NSEvent *(NSEvent *e) {
@@ -1316,6 +1401,17 @@ static NSComboBox *keyPicker(NSRect);
                                          }
                                          return [s handleKey:e] ? nil : e;
                                      }];
+    self.modifierMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged
+        handler:^NSEvent *(NSEvent *event) {
+            SKApp *s = weak;
+            if (s && s.window.isKeyWindow && !s.window.attachedSheet) {
+                NSPoint p = [s.root convertPoint:s.window.mouseLocationOutsideOfEventStream fromView:nil];
+                NSView *v = [s.root hitTest:p];
+                if ([v respondsToSelector:@selector(automationCursor:)])
+                    [(id<SKAutomationCursor>)v automationCursor:event.modifierFlags];
+            }
+            return event;
+        }];
     self.clickMonitor = [NSEvent
         addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown |
                                               NSEventMaskOtherMouseDown)
@@ -1363,6 +1459,16 @@ static NSComboBox *keyPicker(NSRect);
                                          [self runKeyDefinitionChecks];
                                      else if ([args containsObject:@"--mode-feedback-checks"])
                                          [self runModeFeedbackChecks];
+                                     else if ([args containsObject:@"--loudness-controls-checks"])
+                                         [self runLoudnessControlChecks];
+                                     else if ([args containsObject:@"--playback-checks"])
+                                         [self runPlaybackChecks];
+                                     else if ([args containsObject:@"--live-volume-checks"])
+                                         [self runLiveVolumeChecks];
+                                     else if ([args containsObject:@"--gain-controls-checks"])
+                                         [self runGainControlChecks];
+                                     else if ([args containsObject:@"--branch-controls-checks"])
+                                         [self runBranchControlChecks];
                                      else if ([args containsObject:@"--branch-workspace-checks"])
                                          [self runBranchWorkspaceChecks];
                                      else if ([args containsObject:@"--peak-protection-checks"])
@@ -1449,15 +1555,19 @@ static NSComboBox *keyPicker(NSRect);
     try {
         bool updatePlayback = (!self.previewing || keyPlaybackMode) &&
                               playback.revision == editor.state.audio.revision;
-        bool restartKey = updatePlayback && keyStream && (self.playing || self.paused);
+        bool restartKey = updatePlayback && keyStream && !liveVolume && (self.playing || self.paused);
         Frame cursor = self.playhead;
         Range range = playRange;
         bool paused = self.paused;
         bool preview = self.previewing;
         auto auditionOrigin = keyAuditionOrigin;
         editor.flushGain();
-        if (updatePlayback)
+        if (updatePlayback) {
             playback = editor.state.audio;
+            if (liveVolume)
+                liveVolume->setSource(editor.state.volumeBase ? *editor.state.volumeBase : editor.state.audio,
+                                      editor.state.volume, editor.state.selection, 0, editor.gainFadeMS);
+        }
         if (restartKey) {
             [self playFrom:cursor
                       range:range
@@ -1466,7 +1576,7 @@ static NSComboBox *keyPicker(NSRect);
                 pendingKeys:YES];
             keyAuditionOrigin = auditionOrigin;
             if (paused) {
-                [self.player pause];
+                if (playbackFeed) playbackFeed->setPaused(true); else [self.player pause];
                 self.paused = YES;
                 self.playing = NO;
             }
@@ -1550,6 +1660,7 @@ static NSComboBox *keyPicker(NSRect);
     [self.keyCreatePopover close];
     self.root.tabs.selectedSegment = 0;
     editor.load(Document());
+    loudnessReading = {}; loudnessDisplayEpoch = 0;
     source.reset();
     previousView.reset();
     self.playhead = 0;
@@ -1586,6 +1697,7 @@ static NSComboBox *keyPicker(NSRect);
         }
         completion:^{
             self->editor.load(*d);
+            self->loudnessReading = {}; self->loudnessDisplayEpoch = 0;
             self->previousView.reset();
             for (int c = 0; c < 2; ++c) {
                 self->meter[c] = 0;
@@ -1795,13 +1907,19 @@ static NSComboBox *keyPicker(NSRect);
         }];
 }
 - (void)stop {
+    if (playbackFeed) playbackFeed->stop();
+    playbackFeed.reset();
+    branchAudio.reset();
+    liveVolume.reset();
+    branchLivePlayback = false;
+    branchMeter.fill(0);
     auto returnCursor = keyAuditionOrigin;
     keyAuditionOrigin.reset();
     if (keyPlaybackCancellation)
         keyPlaybackCancellation->store(true);
     keyPlaybackCancellation.reset();
     keyStream.reset();
-    keyRenderPending = keyPlaybackStarted = keyPlaybackMode = false;
+    keyRenderPending = keyPlaybackStarted = keyPlaybackMode = playbackDrained = false;
     keyPlaybackMeters.clear();
     keyMeterFrames = 0;
     BOOL wasPreviewing = self.previewing;
@@ -1847,8 +1965,15 @@ static NSComboBox *keyPicker(NSRect);
         range.empty() || start >= range.end)
         return;
     [self stop];
+    loudnessReading = {}; loudnessDisplayEpoch = 0;
     playback = std::move(document);
     keyPlaybackMode = pendingKeys;
+    if ((!preview || pendingKeys) && playback.revision == editor.state.audio.revision) {
+        liveVolume = std::make_shared<LiveVolume>(
+            editor.state.volumeBase ? *editor.state.volumeBase : editor.state.audio,
+            editor.state.volume, editor.state.selection, editor.pendingDB, editor.gainFadeMS);
+        liveVolume->seek(start);
+    }
     try {
         if (pendingKeys) {
             auto plan = pendingKeyPlan(playback);
@@ -1856,8 +1981,11 @@ static NSComboBox *keyPicker(NSRect);
                 keyGainRange = editor.state.selection;
                 keyGainDB = playback.revision == editor.state.audio.revision ? editor.pendingDB : 0;
                 keyGainFadeMS = editor.gainFadeMS;
-                keyStream = std::make_shared<PitchStream>(playback, plan, keyGainRange, keyGainDB,
-                                                          keyGainFadeMS);
+                auto reader = liveVolume;
+                keyStream = std::make_shared<PitchStream>(
+                    playback, plan, keyGainRange, reader ? 0 : keyGainDB, keyGainFadeMS,
+                    reader ? std::function<std::vector<float>(Range)>([reader](Range r) { return reader->read(r); })
+                           : std::function<std::vector<float>(Range)>{});
                 keyPlaybackCancellation = std::make_shared<std::atomic<bool>>(false);
             }
         }
@@ -1868,6 +1996,7 @@ static NSComboBox *keyPicker(NSRect);
     }
 #ifdef SK_UI_CHECKS
     keyScheduledSamples.clear();
+    volumeScheduledSamples.clear();
     keyRenderedOffMain = false;
 #endif
     playRange = range;
@@ -1876,6 +2005,9 @@ static NSComboBox *keyPicker(NSRect);
     lastMeterElapsed = 0;
     self.playhead = scheduled;
     self.previewing = preview;
+    branchLivePlayback = preview && self.branchWorkspace && branchStems != nullptr;
+    if (branchLivePlayback)
+        branchMixer.configure(branchGraph, playback.rate, true);
     AVAudioFormat *format =
         [[AVAudioFormat alloc] initStandardFormatWithSampleRate:playback.rate
                                                        channels:playback.channels];
@@ -1896,76 +2028,42 @@ static NSComboBox *keyPicker(NSRect);
     self.player.volume = self.muted ? 0 : self.volume;
     self.playing = YES;
     [self fillPlayback];
-    if (!keyStream && self.playing)
-        [self.player play];
     if (keyStream)
         self.status = @"实时预听移调 · 音频尚未修改";
     [self.root refreshTransport];
 }
 #include "KeyPlayback.inc"
 - (void)fillPlayback {
+    if (playbackFeed) return;
+    if (!keyPlaybackCancellation)
+        keyPlaybackCancellation = std::make_shared<std::atomic<bool>>(false);
+    auto cancel = keyPlaybackCancellation;
+    PlaybackFeed::Reader read;
+    auto volumeReader = liveVolume;
     if (keyStream) {
-        [self fillKeyPlayback];
-        return;
+        auto stream = keyStream;
+        read = [stream, cancel](Range r, std::array<float, 3> &) {
+            return stream->render(r, [cancel] { return cancel->load(); });
+        };
+    } else if (branchLivePlayback) {
+        branchAudio = std::make_shared<BranchPlayback>(parallelSource, parallelRange, branchStems, branchGraph);
+        auto branch = branchAudio;
+        read = [branch](Range r, std::array<float, 3> &peaks) { return branch->read(r, peaks); };
+    } else if (volumeReader) {
+        read = [volumeReader](Range r, std::array<float, 3> &) { return volumeReader->read(r); };
+    } else {
+        auto document = playback;
+        read = [document](Range r, std::array<float, 3> &) { return document.samples(r); };
     }
-    while (outstanding < 3) {
-        if (scheduled >= playRange.end) {
-            if (self.loop && !self.previewing)
-                scheduled = playRange.begin;
-            else
-                break;
-        }
-        BOOL shortLoop = self.loop && !self.previewing && playRange.size() < 2048;
-        Frame count = shortLoop ? 2048 : std::min<Frame>(2048, playRange.end - scheduled);
-        AVAudioFormat *format =
-            [[AVAudioFormat alloc] initStandardFormatWithSampleRate:playback.rate
-                                                           channels:playback.channels];
-        AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc]
-            initWithPCMFormat:format
-                frameCapacity:AVAudioFrameCount(std::max<Frame>(count, 256))];
-        buffer.frameLength = AVAudioFrameCount(std::max<Frame>(count, 256));
-        for (int c = 0; c < playback.channels; ++c)
-            std::fill(buffer.floatChannelData[c], buffer.floatChannelData[c] + buffer.frameLength,
-                      0.f);
-        auto values = playback.samples(shortLoop ? playRange : Range{scheduled, scheduled + count});
-        for (Frame i = 0; i < count; ++i) {
-            Frame f = shortLoop
-                          ? playRange.begin + (scheduled - playRange.begin + i) % playRange.size()
-                          : scheduled + i;
-            size_t at = shortLoop ? size_t(f - playRange.begin) : size_t(i);
-            float g = (!self.previewing || keyPlaybackMode) &&
-                              playback.revision == editor.state.audio.revision
-                          ? gainMultiplier(f, editor.state.selection, editor.pendingDB,
-                                           playback.rate, editor.gainFadeMS)
-                          : 1;
-            for (int c = 0; c < playback.channels; ++c)
-                buffer.floatChannelData[c][i] = values[at * playback.channels + c] * g;
-        }
-        scheduled = shortLoop
-                        ? playRange.begin + (scheduled - playRange.begin + count) % playRange.size()
-                        : scheduled + count;
-        ++outstanding;
-        uint64_t token = generation;
-        __weak SKApp *weak = self;
-        [self.player scheduleBuffer:buffer
-             completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
-                  completionHandler:^(AVAudioPlayerNodeCompletionCallbackType type) {
-                      dispatch_async(dispatch_get_main_queue(), ^{
-                          SKApp *s = weak;
-                          if (!s || s->generation != token)
-                              return;
-                          --s->outstanding;
-                          [s fillPlayback];
-                          if (!s->outstanding) {
-                              [s stop];
-                              s.status = @"播放结束";
-                              [s refresh];
-                          }
-                      });
-                  }];
-    }
+    playbackFeed = std::make_shared<PlaybackFeed>(self.player, playback.rate, playback.channels,
+        playRange, scheduled, self.loop && !self.previewing, keyStream != nullptr,
+        std::move(read), volumeReader ? std::function<void(Frame)>([volumeReader](Frame f) { volumeReader->seek(f); })
+                                     : std::function<void(Frame)>{}, cancel);
+    playbackFeed->start(keyStream != nullptr);
+    [self syncPlaybackStatus];
 }
 - (void)tick {
+    [self syncPlaybackStatus];
     if (self.importing && importProgress) {
         double progress = importProgress->load();
         self.status = importCancellation && importCancellation->load()
@@ -1995,7 +2093,7 @@ static NSComboBox *keyPicker(NSRect);
         AVAudioTime *time = node ? [self.player playerTimeForNodeTime:node] : nil;
         if (time && time.sampleTime >= 0) {
             Frame elapsed = time.sampleTime;
-            if ((!self.loop || self.previewing) && elapsed >= playRange.end - origin) {
+            if ((!self.loop || self.previewing) && playbackDrained) {
                 [self stop];
                 self.status = @"播放结束";
                 [self refresh];
@@ -2027,11 +2125,21 @@ static NSComboBox *keyPicker(NSRect);
             } else
                 ranges.push_back(
                     {std::min(playRange.end, origin + lastMeterElapsed), self.playhead});
-            while (keyPlaybackMeters.size() > 1 && keyPlaybackMeters[1].begin <= elapsed)
+            std::array<float, 3> trackPeaks{};
+            while (keyPlaybackMeters.size() > 1 && keyPlaybackMeters[1].begin <= elapsed) {
+                for (int t = 0; t < 3; ++t)
+                    trackPeaks[t] = std::max(trackPeaks[t], keyPlaybackMeters.front().tracks[t]);
                 keyPlaybackMeters.pop_front();
+            }
+            if (!keyPlaybackMeters.empty() && keyPlaybackMeters.front().loudness.epoch >= loudnessDisplayEpoch)
+                loudnessReading = keyPlaybackMeters.front().loudness;
+            if (branchLivePlayback && !keyPlaybackMeters.empty())
+                for (int t = 0; t < 3; ++t)
+                    branchMeter[t] = std::max({trackPeaks[t], keyPlaybackMeters.front().tracks[t],
+                                              branchMeter[t] * .72f});
             for (int c = 0; c < 2; ++c) {
                 float value = 0;
-                if (keyStream && !keyPlaybackMeters.empty())
+                if ((keyStream || branchLivePlayback || liveVolume) && !keyPlaybackMeters.empty())
                     value = keyPlaybackMeters.front().peaks[c];
                 else if (c < playback.channels)
                     for (auto r : ranges) {
@@ -2236,7 +2344,7 @@ static NSComboBox *keyPicker(NSRect);
         v.layer.borderColor = color(1, 1, 1, .18).CGColor;
         v.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         self.notesOverlay = v;
-        NSTextField *title = field(@"使用建议 · v0.20.2", 17);
+        NSTextField *title = field(@"使用建议 · v0.23.0", 17);
         title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         title.frame = NSMakeRect(16, 412, 578, 24);
         [v addSubview:title];
@@ -2272,7 +2380,7 @@ static NSComboBox *keyPicker(NSRect);
         [self.notesText setAccessibilityLabel:@"使用建议正文"];
         scroll.documentView = self.notesText;
         [v addSubview:scroll];
-        self.notesStatus = field(@"已保存 · v0.20.2", 11);
+        self.notesStatus = field(@"已保存 · v0.23.0", 11);
         self.notesStatus.textColor = NSColor.secondaryLabelColor;
         self.notesStatus.frame = NSMakeRect(16, 16, 470, 20);
         [v addSubview:self.notesStatus];
@@ -2377,7 +2485,7 @@ static NSComboBox *keyPicker(NSRect);
     if (tag == 1) {
         [NSApp orderFrontStandardAboutPanelWithOptions:@{
             NSAboutPanelOptionApplicationName : @"声刻 C++",
-            NSAboutPanelOptionApplicationVersion : @"0.20.2 开发预览"
+            NSAboutPanelOptionApplicationVersion : @"0.23.0 开发预览"
         }];
         return;
     }
@@ -2389,7 +2497,8 @@ static NSComboBox *keyPicker(NSRect);
         [self record];
         return;
     }
-    if (![self canEdit])
+    if (![self canEdit] && !(self.volumeCommitPending && (self.playing || self.paused) &&
+                            (tag == 30 || tag == 31 || tag == 35)))
         return;
     try {
         switch (tag) {
@@ -2483,12 +2592,12 @@ static NSComboBox *keyPicker(NSRect);
             break;
         case 35:
             if (self.playing) {
-                [self.player pause];
+                if (playbackFeed) playbackFeed->setPaused(true); else [self.player pause];
                 self.playing = NO;
                 self.paused = YES;
             } else if (self.paused) {
-                if (!keyStream || keyPlaybackStarted)
-                    [self.player play];
+                if (playbackFeed) playbackFeed->setPaused(false);
+                else [self.player play];
                 self.playing = YES;
                 self.paused = NO;
             }
@@ -2515,7 +2624,7 @@ static NSComboBox *keyPicker(NSRect);
                 [self playFrom:p range:range document:doc preview:preview pendingKeys:pendingKeys];
                 keyAuditionOrigin = auditionOrigin;
                 if (wasPaused) {
-                    [self.player pause];
+                    if (playbackFeed) playbackFeed->setPaused(true); else [self.player pause];
                     self.playing = NO;
                     self.paused = YES;
                 }
@@ -2952,6 +3061,8 @@ static NSComboBox *keyPicker(NSRect);
     if (item.tag == 17)
         return (NSApp.keyWindow && NSApp.keyWindow != self.window) ||
                ([self canEdit] && !self.activeDrags && (source || editor.state.audio.frames()));
+    if (self.volumeCommitPending && (self.playing || self.paused) &&
+        (item.tag == 30 || item.tag == 31 || item.tag == 35)) return YES;
     switch (item.tag) {
     case 1:
     case 55:
@@ -2995,7 +3106,7 @@ static NSComboBox *keyPicker(NSRect);
 - (BOOL)windowShouldClose:(NSWindow *)window {
     if (window != self.window)
         return YES;
-    if (self.busy || self.recording || self.panelOpen || self.activeDrags) {
+    if (self.busy || self.volumeCommitPending || self.recording || self.panelOpen || self.activeDrags) {
         [self error:@"请先结束当前操作，再关闭窗口。"];
         return NO;
     }
@@ -3012,7 +3123,7 @@ static NSComboBox *keyPicker(NSRect);
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
     if (self.allowQuit)
         return NSTerminateNow;
-    if (self.busy || self.recording || self.panelOpen || self.activeDrags) {
+    if (self.busy || self.volumeCommitPending || self.recording || self.panelOpen || self.activeDrags) {
         [self error:@"请先结束当前操作，再退出。"];
         return NSTerminateCancel;
     }
@@ -3041,12 +3152,19 @@ static NSComboBox *keyPicker(NSRect);
     [self stop];
     if (self.keyMonitor)
         [NSEvent removeMonitor:self.keyMonitor];
+    if (self.modifierMonitor)
+        [NSEvent removeMonitor:self.modifierMonitor];
     if (self.clickMonitor)
         [NSEvent removeMonitor:self.clickMonitor];
 }
 @end
 
 #ifdef SK_UI_CHECKS
+#include "BranchControlChecks.inc"
+#include "GainControlChecks.inc"
+#include "LoudnessControlChecks.inc"
+#include "PlaybackChecks.inc"
+#include "LiveVolumeChecks.inc"
 #include "BranchUIChecks.inc"
 #include "FeedbackChecks.inc"
 #include "ImportUIChecks.inc"

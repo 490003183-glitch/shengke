@@ -164,8 +164,19 @@ static class Parity {
         SendMessage(c.Handle, 0x100, (IntPtr)Keys.Enter, IntPtr.Zero);
     }
     public static void Run(string dir, string vst) {
-        captureDir = Path.Combine(dir, "ui-0.20.6");
+        captureDir = Path.Combine(dir, "ui-0.23.0");
         Directory.CreateDirectory(captureDir);
+        for (int round=0;round<3;++round) {
+            using (var closing=new EditorForm(new string[0])) {
+                closing.Show();
+                Application.DoEvents();
+                var timer=Field<System.Windows.Forms.Timer>(closing,"clock");
+                if(round==1) closing.Dispose(); else closing.Close();
+                var until=Stopwatch.StartNew();
+                while(until.ElapsedMilliseconds<145) { Application.DoEvents(); Thread.Sleep(5); }
+                Check(!timer.Enabled && closing.IsDisposed,"closed editor releases canvas timer (round "+(round+1)+")");
+            }
+        }
         using (var f = new EditorForm(new[] { "--demo" })) {
             f.Show();
             f.Activate();
@@ -202,6 +213,24 @@ static class Parity {
                       transport.Height == 88 && foot.Height == 30, "Mac editor section geometry at " + size.Width);
                 Capture(f, "editor-" + size.Width);
             }
+            var methods=BindingFlags.Instance | BindingFlags.NonPublic;
+            int levelY=(int)typeof(EditorForm).GetMethod("EnvelopeY",methods).Invoke(f,new object[]{0.0,0});
+            int ex=wave.Width*3/4;
+            typeof(EditorForm).GetMethod("StartSound",methods).Invoke(f,new object[]{0L,frames,null,null,false,false,false});
+            var liveSource=Field<SourceSamples>(f,"playing");
+            Mouse(wave,0x201,ex,levelY,1);
+            Mouse(wave,0x200,ex+13,levelY-10,1);
+            Mouse(wave,0x202,ex+13,levelY-10);
+            var envelope=(D)State()["volume"];
+            Check(envelope.Rows("points").Length==1 && envelope.Rows("points")[0].N("value")>0 &&
+                liveSource==Field<SourceSamples>(f,"playing"),"main waveform gesture commits while playback continues");
+            Wait(()=>liveSource.Loudness[0]>=.4,"main LUFS meter during playback");
+            Capture(f,"live-volume");
+            Button(f,"重置").PerformClick();
+            Check(liveSource.Loudness[0]<.4,"visible LUFS reset restarts integration during playback");
+            typeof(EditorForm).GetMethod("Stop",methods).Invoke(f,null);
+            Field<ToolStrip>(f,"editBar").Items.OfType<ToolStripButton>().Single(i=>i.Text=="撤销").PerformClick();
+            Check(((D)State()["volume"]).Rows("points").Length==0,"undo one waveform gesture from the toolbar");
             var brand = (ToolStripMenuItem)f.MainMenuStrip.Items[0];
             var f10 = Message.Create(f.Handle, 0x100, (IntPtr)Keys.F10, IntPtr.Zero);
             f.PreProcessMessage(ref f10);
@@ -421,6 +450,11 @@ static class Parity {
             Application.DoEvents();
             var branch = f.Controls.Find("BranchWorkspace", true).Single();
             var groups = Desc(branch).OfType<GroupBox>().OrderBy(g => g.Text).ToArray();
+            foreach(var group in groups) {
+                VisibleControl(Desc(group).OfType<StudioChoice>().Single(c=>c.AccessibleName=="自动化参数"));
+                VisibleControl(Desc(group).OfType<Button>().Single(c=>c.Text=="编辑"));
+            }
+            Check(groups.Length==3,"effect editor and automation selectors are fully visible on all three tracks");
             var track = groups[0];
             var graph = Desc(track).OfType<Canvas>().Single();
             var gain = Desc(track).OfType<NumericUpDown>().Single(x => x.AccessibleName == "轨道音量 dB");
@@ -435,7 +469,7 @@ static class Parity {
             var time = nums.Single(x => x.DecimalPlaces == 6);
             var value = nums.Single(x => x.DecimalPlaces == 4);
             gain.Value = -4;
-            Check(Desc(track).OfType<TrackBar>().Single().Value == -4, "track gain and fader linked");
+            Check(Desc(track).OfType<BranchFader>().Single().Value == -4, "track gain and fader linked");
             var start = (decimal)State().L("a") / rate;
             time.Value = start + 1;
             value.Value = -12;
@@ -444,7 +478,7 @@ static class Parity {
             value.Value = -6;
             Button(pointEditor, "写入节点").PerformClick();
             gain.Value = -9;
-            Check(value.Value == -9, "fader edits automation at cursor");
+            Check(value.Value == -6, "fader leaves automation independent");
             Button(pointEditor, "删除节点").PerformClick();
             time.Value = start + 3;
             value.Value = -6;
@@ -480,9 +514,9 @@ static class Parity {
                 Check(!inserts.Enabled && inserts.Text == "未插入效果", "remove VST3 through branch UI");
             }
             int px = graph.Width / 4, px2 = graph.Width / 2, py = graph.Height / 2;
-            Mouse(graph, 0x203, px, py, 1);
+            Mouse(graph, 0x201, px, py, 1);
             Mouse(graph, 0x202, px, py);
-            Mouse(graph, 0x203, px2, py, 1);
+            Mouse(graph, 0x201, px2, py, 1);
             Mouse(graph, 0x202, px2, py);
             Mouse(graph, 0x201, px, py, 1);
             Mouse(graph, 0x200, px2 + 45, py, 1);
@@ -493,6 +527,11 @@ static class Parity {
             Desc(groups[0]).OfType<CheckBox>().Single(c => c.Text == "Solo").Checked = true;
             Button(branch, "从光标试听").PerformClick();
             Check(Field<SourceSamples>(f, "playing") != null, "branch playback from cursor");
+            var playingBranch=Field<SourceSamples>(f,"playing");
+            long oldPosition=playingBranch.Position;
+            gain.Value=-3;
+            Check(Field<SourceSamples>(f,"playing")==playingBranch && playingBranch.Position>=oldPosition,
+                  "branch fader preserves the running playback position");
             Button(branch, "停止").PerformClick();
             long pre = State().L("rev");
             Button(branch, "应用并返回").PerformClick();

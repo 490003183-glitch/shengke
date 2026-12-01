@@ -165,6 +165,12 @@ partial class EditorForm : Form
         Deactivate += (s, e) => EndTone();
         clock.Interval = 60;
         clock.Tick += (s, e) => {
+            if (playing != null) { meterReading = playing.Loudness; loudnessPanel.Invalidate(); }
+            if (shuttingDown || !wave.IsHandleCreated || wave.IsDisposed) return;
+            var point=wave.PointToClient(Cursor.Position);
+            if ((ModifierKeys & Keys.Alt)!=0 && wave.ClientRectangle.Contains(point) && point.Y>=KeyHeight+RulerHeight)
+                wave.Cursor=AutomationCursor;
+            else if (wave.Cursor==AutomationCursor) wave.Cursor=Cursors.IBeam;
             ScrollDrag();
             UpdateTransport();
             if (analysing) {
@@ -178,6 +184,30 @@ partial class EditorForm : Form
             }
         };
         clock.Start();
+    }
+    bool shuttingDown;
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !shuttingDown) {
+            shuttingDown = true;
+            clock.Stop();
+            clock.Dispose();
+            if (releaseBranch != null) releaseBranch();
+            if (playing != null || player != null) Stop();
+            if (tonePlayer != null) { var output=tonePlayer; tone=null; tonePlayer=null; output.Dispose(); }
+        }
+        base.Dispose(disposing);
+    }
+    void PostAudioCallback(Action action)
+    {
+        if (shuttingDown || IsDisposed || !IsHandleCreated) return;
+        try {
+            BeginInvoke((Action)(() => {
+                if (!shuttingDown && !IsDisposed) action();
+            }));
+        } catch (InvalidOperationException) {
+            if (!shuttingDown && !IsDisposed && IsHandleCreated) throw;
+        }
     }
     void Safe(Action a)
     {
@@ -193,11 +223,11 @@ partial class EditorForm : Form
             MessageBox.Show(this, ex.Message, "声刻", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
-    T Work<T>(string title, Func<CancellationToken, T> job)
+    T Work<T>(string title, Func<CancellationToken, T> job, bool keepPlaying = false)
     {
         if (analysing)
             Native.Call("analysisStop");
-        Stop();
+        if (!keepPlaying) Stop();
         EndTone();
         busy = true;
         try
@@ -221,7 +251,7 @@ partial class EditorForm : Form
         }
         if (recording != null)
             throw new InvalidOperationException("请先停止录音。");
-        Stop();
+        if (cmd != "adjustGain") Stop();
         if (st.N("pendingDB") != 0 && cmd != "undo" && cmd != "adjustGain" && cmd != "select" &&
             cmd != "flush")
             Native.Call("flush");
@@ -531,8 +561,7 @@ partial class EditorForm : Form
         player = null;
         if (p != null)
             p.Dispose();
-        if (playing != null)
-            playing.Close();
+        if (playing != null) { meterReading = playing.Loudness; playing.Close(); Native.Call("streamClose"); loudnessPanel.Invalidate(); }
         playing = null;
         wave.Invalidate();
     }
@@ -559,18 +588,19 @@ partial class EditorForm : Form
             return;
         StartSound(A, B > A && !toEnd ? B : Frames, null, null, loop, false);
     }
-    void StartSound(long a, long b, D plan, string raw, bool repeat, bool fade)
+    void StartSound(long a, long b, D plan, string raw, bool repeat, bool fade, bool branchMix = false)
     {
         Stop();
         if (b <= a)
             return;
-        if (raw == null)
+        if (raw == null && !branchMix)
         {
             var j = plan == null ? J.Obj() : new D(plan);
             j["cmd"] = "stream";
             Native.Call(j);
         }
-        var src = new SourceSamples(Rate, Ch, a, b, repeat, raw, fade);
+        var src = new SourceSamples(Rate, Ch, a, b, repeat, raw, fade, branchMix);
+        meterReading = new double[4]; loudnessPanel.Invalidate();
         playing = src;
         try
         {
@@ -578,7 +608,7 @@ partial class EditorForm : Form
                                 ex =>
                                 {
                                     if (!IsDisposed && IsHandleCreated)
-                                        BeginInvoke((Action)(() =>
+                                        PostAudioCallback((Action)(() =>
                                                              {
                                                                  if (playing != src)
                                                                      return;
@@ -618,7 +648,7 @@ partial class EditorForm : Form
                                 ex =>
                                 {
                                     if (!IsDisposed && IsHandleCreated)
-                                        BeginInvoke((Action)(() =>
+                                        PostAudioCallback((Action)(() =>
                                                              {
                                                                  if (tone != src)
                                                                      return;
@@ -643,7 +673,7 @@ partial class EditorForm : Form
         try
         {
             recording = new Recording(recScratch.File("录音.wav"), settings,
-                                      ex => BeginInvoke((Action)(() => Safe(() => FinishRecording(ex)))));
+                                      ex => PostAudioCallback(() => Safe(() => FinishRecording(ex))));
             status.Text = "正在录音 · 点击停止结束";
         }
         catch
@@ -725,6 +755,7 @@ partial class EditorForm : Form
             return;
         demoDocument = false;
         Change("new");
+        ResetLoudness();
         source = wrapper = "";
         originalFormat = -1;
         focusedKey = -1;
@@ -769,6 +800,7 @@ partial class EditorForm : Form
                          return (D)Native.Call("load", "path", pcm, "rate", meta.I("sample_rate"), "ch", ch);
                      });
             st = result;
+            ResetLoudness();
             source = Path.GetFullPath(name);
             demoDocument = false;
             StampSource();

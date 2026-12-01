@@ -1,0 +1,57 @@
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <stdexcept>
+#include <vector>
+
+namespace sk {
+struct AutomationPoint {
+    int64_t frame = 0;
+    double value = 0;
+};
+struct AutomationCurve {
+    double value = 0;
+    std::vector<AutomationPoint> points;
+    double at(int64_t frame) const;
+    void put(int64_t frame, double value);
+};
+constexpr double branchSilenceDB = -96;
+inline double AutomationCurve::at(int64_t frame) const {
+    if (points.empty())
+        return value;
+    auto hi = std::upper_bound(points.begin(), points.end(), frame,
+                               [](int64_t f, const auto &p) { return f < p.frame; });
+    if (hi == points.begin())
+        return hi->value;
+    if (hi == points.end())
+        return points.back().value;
+    const auto &a = *(hi - 1);
+    return a.value + (hi->value - a.value) * double(frame - a.frame) / (hi->frame - a.frame);
+}
+inline void AutomationCurve::put(int64_t frame, double v) {
+    if (frame < 0 || !std::isfinite(v))
+        throw std::runtime_error("自动化节点无效。");
+    auto it = std::lower_bound(points.begin(), points.end(), frame,
+                               [](const auto &p, int64_t f) { return p.frame < f; });
+    if (it != points.end() && it->frame == frame)
+        it->value = v;
+    else
+        points.insert(it, {frame, v});
+}
+inline double branchGain(double db) {
+    return db <= branchSilenceDB ? 0 : std::pow(10., std::min(18., db) / 20);
+}
+inline double branchGainPosition(double db) {
+    return db <= 0 ? .5 * (std::clamp(db, branchSilenceDB, 0.) - branchSilenceDB) / -branchSilenceDB
+                   : .5 + .5 * std::clamp(db, 0., 18.) / 18.;
+}
+inline double branchGainAtPosition(double p) {
+    p = std::clamp(p, 0., 1.);
+    return p <= .5 ? branchSilenceDB * (1 - 2 * p) : (p - .5) * 36;
+}
+inline double curveGain(double db) {
+    double v = branchGain(db);
+    return db > branchSilenceDB && db < -90 ? v * (db - branchSilenceDB) / 6 : v;
+}
+} // namespace sk

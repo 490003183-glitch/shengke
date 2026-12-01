@@ -3,18 +3,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 check_scope="${1:-}"
 case "$check_scope" in
-  key-target-controls|key-definition|mode-feedback|branch-workspace|peak-protection|quick-tools|undo-shortcuts|wave-scale|key-streaming|key-feedback|import|notes|feedback|plugins|key-workflow|key-ui|all) ;;
+  loudness-controls|playback|live-volume|gain-controls|branch-controls|key-target-controls|key-definition|mode-feedback|branch-workspace|peak-protection|quick-tools|undo-shortcuts|wave-scale|key-streaming|key-feedback|import|notes|feedback|plugins|key-workflow|key-ui|all) ;;
   *) printf 'Choose the related scope: peak-protection, quick-tools, undo-shortcuts, wave-scale, key-streaming, key-feedback, import, notes, feedback, plugins, key-workflow, key-ui, or explicitly all for the full suite.\n' >&2; exit 2 ;;
 esac
 ./scripts/build-lame.sh
-if [[ "$check_scope" == mode-feedback || "$check_scope" == branch-workspace || "$check_scope" == all ]]; then ./scripts/build-plugin-worker.sh; fi
+if [[ "$check_scope" == gain-controls || "$check_scope" == branch-controls || "$check_scope" == mode-feedback || "$check_scope" == branch-workspace || "$check_scope" == all ]]; then ./scripts/build-plugin-worker.sh; fi
 if [[ "$check_scope" == import ]]; then
   if [[ $# -ne 2 || ! -d "$2" ]]; then printf 'Pass the fixture directory produced by check-import.sh.\n' >&2; exit 2; fi
   ./scripts/build-import-worker.sh
 fi
 source ./scripts/qm-sources.sh
+xcrun clang -std=c99 -O2 -mmacosx-version-min=14.0 -c ThirdParty/libebur128/ebur128.c -o .cpp-build/ebur128.o
 xcrun clang++ -std=c++17 -O2 -fobjc-arc -DSK_UI_CHECKS -mmacosx-version-min=14.0 \
-  Cpp/Core.cpp Cpp/EncryptedAudio.cpp Cpp/VorbisAudio.cpp Cpp/ImportProcess.cpp Cpp/AudioFile.cpp Cpp/AudioDevices.cpp Cpp/PitchShift.cpp Cpp/PeakProtection.cpp Cpp/KeyAnalysis.cpp Cpp/BranchGraph.cpp Cpp/PluginProcess.mm "${QM_SOURCES[@]}" .cpp-build/kiss_fft.o .cpp-build/kiss_fftr.o Cpp/App.mm \
+  Cpp/Core.cpp Cpp/EncryptedAudio.cpp Cpp/VorbisAudio.cpp Cpp/ImportProcess.cpp Cpp/AudioFile.cpp Cpp/AudioDevices.cpp Cpp/PitchShift.cpp Cpp/PeakProtection.cpp Cpp/KeyAnalysis.cpp Cpp/BranchGraph.cpp Cpp/PluginProcess.mm "${QM_SOURCES[@]}" .cpp-build/kiss_fft.o .cpp-build/kiss_fftr.o .cpp-build/ebur128.o Cpp/App.mm \
   -IThirdParty/qm-dsp -IThirdParty/qm-dsp/ext/kissfft -IThirdParty/qm-dsp/ext/kissfft/tools -Dkiss_fft_scalar=double \
   -DSIGNALSMITH_USE_ACCELERATE -IThirdParty/signalsmith -framework Accelerate \
   -IThirdParty/lame/install/include -LThirdParty/lame/install/lib -lmp3lame \
@@ -22,6 +23,30 @@ xcrun clang++ -std=c++17 -O2 -fobjc-arc -DSK_UI_CHECKS -mmacosx-version-min=14.0
   -framework UniformTypeIdentifiers -Wl,-rpath,"$PWD/ThirdParty/lame/install/lib" \
   -o .cpp-build/UIChecks
 case "$check_scope" in
+  loudness-controls)
+    loudness_dir="$(mktemp -d "$PWD/.cpp-build/loudness-controls.XXXXXX")"
+    printf "Loudness artifacts: %s\n" "$loudness_dir"
+    .cpp-build/UIChecks --loudness-controls-checks --render-preview "$loudness_dir/ui-checked.png"
+    ;;
+  playback)
+    playback_dir="$(mktemp -d "$PWD/.cpp-build/playback.XXXXXX")"
+    .cpp-build/UIChecks --playback-checks --render-preview "$playback_dir/ui-checked.png"
+    ;;
+  live-volume)
+    live_dir="$(mktemp -d "$PWD/.cpp-build/live-volume.XXXXXX")"
+    printf "Live volume artifacts: %s\n" "$live_dir"
+    .cpp-build/UIChecks --live-volume-checks --render-preview "$live_dir/ui-checked.png"
+    ;;
+  gain-controls)
+    gain_dir="$(mktemp -d "$PWD/.cpp-build/gain-controls.XXXXXX")"
+    printf "Gain control artifacts: %s\n" "$gain_dir"
+    .cpp-build/UIChecks --gain-controls-checks --render-preview "$gain_dir/ui-checked.png"
+    ;;
+  branch-controls)
+    branch_controls_dir="$(mktemp -d "$PWD/.cpp-build/branch-controls.XXXXXX")"
+    printf "Branch control artifacts: %s\n" "$branch_controls_dir"
+    .cpp-build/UIChecks --branch-controls-checks --render-preview "$branch_controls_dir/ui-checked.png"
+    ;;
   key-target-controls)
     key_target_dir="$(mktemp -d "$PWD/.cpp-build/key-target-controls.XXXXXX")"
     printf 'Key target control artifacts: %s\n' "$key_target_dir"

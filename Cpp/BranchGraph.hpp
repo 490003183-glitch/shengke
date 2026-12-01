@@ -1,4 +1,5 @@
 #pragma once
+#include "Automation.hpp"
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -7,16 +8,6 @@
 #include <vector>
 
 namespace sk {
-struct AutomationPoint {
-    int64_t frame = 0;
-    double value = 0;
-};
-struct AutomationCurve {
-    double value = 0;
-    std::vector<AutomationPoint> points;
-    double at(int64_t frame) const;
-    void put(int64_t frame, double value);
-};
 struct EffectParameter {
     uint32_t id = 0;
     std::string name, unit;
@@ -27,11 +18,14 @@ struct EffectParameter {
 struct HostedEffect {
     std::string format, path, identifier, name;
     bool bypass = false;
+    // Opaque manufacturer state, base64 encoded; parameters retain host automation.
+    std::string state, controllerState;
     std::vector<EffectParameter> parameters;
 };
 struct BranchTrack {
     bool mute = false, solo = false;
     // -96 is the explicit -infinity endpoint, not a residual low-level signal.
+    double faderDB = 0;
     AutomationCurve gain;
     std::vector<HostedEffect> effects;
 };
@@ -41,14 +35,25 @@ struct BranchGraph {
         tracks[1].mute = tracks[2].mute = true;
     }
 };
-constexpr double branchSilenceDB = -96;
-double branchGain(double db);
 bool branchAudible(const BranchGraph &, int index);
+using BranchStems = std::array<std::vector<float>, 3>;
+class BranchMixer {
+    BranchGraph graph;
+    std::array<double, 3> gains{};
+    int ramp = 0, rampLength = 480;
+    bool initial = true;
+
+  public:
+    void configure(const BranchGraph &, double rate, bool immediate = false);
+    std::vector<float> mix(const BranchStems &, int channels, int64_t offset, int64_t frames,
+                           std::array<float, 3> *peaks = nullptr);
+};
 class HostedProcessor {
   public:
     virtual ~HostedProcessor() = default;
     virtual int latency() const = 0;
     virtual std::vector<EffectParameter> parameters() = 0;
+    virtual void saveState(HostedEffect &) {}
     virtual void process(const float *input, float *output, int frames, int64_t position,
                          const std::vector<EffectParameter> &) = 0;
 };

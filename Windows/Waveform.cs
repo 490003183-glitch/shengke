@@ -258,7 +258,7 @@ partial class EditorForm
     }
     void WaveEvents()
     {
-        wave.Paint += (s, e) => DrawWave(e.Graphics, wave, false);
+        wave.Paint += (s, e) => { DrawWave(e.Graphics, wave, false); DrawVolumeEnvelope(e.Graphics); };
         overview.Paint += (s, e) => DrawWave(e.Graphics, overview, true);
         overview.MouseDown += (s, e) =>
         {
@@ -290,6 +290,7 @@ partial class EditorForm
                      if (Frames == 0 || recording != null)
                          return;
                      wave.Focus();
+                     if (BeginEnvelope(e)) return;
                      long at = FrameAt(e.X);
                      down = e.Location;
                      if (e.Y < KeyHeight)
@@ -372,6 +373,7 @@ partial class EditorForm
         wave.MouseMove += (s, e) =>
             Safe(() =>
                  {
+                     if (MoveEnvelope(e)) return;
                      long at = FrameAt(e.X);
                      dragX = e.X;
                      if (panning) {
@@ -441,6 +443,7 @@ partial class EditorForm
         wave.MouseUp += (s, e) => Safe(
             () =>
             {
+                if (FinishEnvelope()) return;
                 wave.Capture = false;
                 if (panning) {
                     panning = false;

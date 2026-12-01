@@ -1,5 +1,5 @@
-Shengke for Windows, x64 · 0.20.2
-Upstream source 5725d428340a2bb5bb76c09f9a86c1c1d2ed7cf1
+Shengke for Windows, x64 · 0.23.0
+Upstream source 09f8f8ea3c1db9a4bc085c5666cafcc906f03471
 https://github.com/490003183-glitch/shengke
 
 The Windows editing engine, GUI, worker, tests and build scripts are in
@@ -28,3 +28,5 @@ WiX Toolset 3.14.1
 https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm
 Windows includes .NET Framework on supported Windows 10/11 x64 installations.
 
+
+libebur128 1.2.6, MIT license. Source and COPYING are in ThirdParty/libebur128.

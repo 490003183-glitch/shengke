@@ -7,6 +7,7 @@
 namespace sk {
 struct PitchStream::Impl {
     Document source;
+    std::function<std::vector<float>(Range)> liveReader;
     std::vector<PitchOperation> plan;
     std::unique_ptr<signalsmith::stretch::SignalsmithStretch<float>> stretch;
     std::unique_ptr<OversampledPitchLimiter> limiter;
@@ -20,8 +21,9 @@ struct PitchStream::Impl {
     std::atomic<Frame> processed{0};
     static constexpr int block = 4096;
     Impl(Document d, const std::vector<PitchOperation> &ops, Range gainRange, double gainDB,
-         double gainFadeMS)
-        : source(std::move(d)), gainRange(gainRange), gainDB(gainDB), gainFadeMS(gainFadeMS) {
+         double gainFadeMS, std::function<std::vector<float>(Range)> reader)
+        : source(std::move(d)), liveReader(std::move(reader)), gainRange(gainRange), gainDB(gainDB),
+          gainFadeMS(gainFadeMS) {
         plan = allowedPitchPlan(source, ops);
         plan.erase(
             std::remove_if(plan.begin(), plan.end(), [](auto &op) { return op.semitones == 0; }),
@@ -30,7 +32,7 @@ struct PitchStream::Impl {
         output = input;
     }
     std::vector<float> read(Range r) const {
-        auto v = source.samples(r);
+        auto v = liveReader ? liveReader(r) : source.samples(r);
         if (gainDB != 0)
             for (Frame f = r.begin; f < r.end; ++f) {
                 float g = gainMultiplier(f, gainRange, gainDB, source.rate, gainFadeMS);
@@ -215,8 +217,8 @@ struct PitchStream::Impl {
     }
 };
 PitchStream::PitchStream(Document d, const std::vector<PitchOperation> &p, Range r, double db,
-                         double fade)
-    : impl(std::make_unique<Impl>(std::move(d), p, r, db, fade)) {}
+                         double fade, std::function<std::vector<float>(Range)> reader)
+    : impl(std::make_unique<Impl>(std::move(d), p, r, db, fade, std::move(reader))) {}
 PitchStream::~PitchStream() = default;
 std::vector<float> PitchStream::render(Range r, const std::function<bool()> &c) {
     return impl->render(r, c);

@@ -42,6 +42,8 @@ inline NSDictionary *effectJSON(const HostedEffect &e) {
         @"identifier" : branchString(e.identifier),
         @"name" : branchString(e.name),
         @"bypass" : @(e.bypass),
+        @"state" : branchString(e.state),
+        @"controllerState" : branchString(e.controllerState),
         @"parameters" : parameters
     };
 }
@@ -52,6 +54,8 @@ inline HostedEffect effectFromJSON(NSDictionary *d) {
     e.identifier = branchText(d[@"identifier"]);
     e.name = branchText(d[@"name"]);
     e.bypass = [d[@"bypass"] boolValue];
+    e.state = branchText(d[@"state"]);
+    e.controllerState = branchText(d[@"controllerState"]);
     for (NSDictionary *p in d[@"parameters"]) {
         EffectParameter v;
         v.id = [p[@"id"] unsignedIntValue];
@@ -75,11 +79,12 @@ inline NSDictionary *graphJSON(const BranchGraph &g) {
         [tracks addObject:@{
             @"mute" : @(t.mute),
             @"solo" : @(t.solo),
+            @"faderDB" : @(t.faderDB),
             @"gain" : curveJSON(t.gain),
             @"effects" : fx
         }];
     }
-    return @{@"version" : @2, @"tracks" : tracks};
+    return @{@"version" : @4, @"tracks" : tracks};
 }
 inline BranchGraph graphFromJSON(NSDictionary *d) {
     BranchGraph g;
@@ -91,6 +96,7 @@ inline BranchGraph graphFromJSON(NSDictionary *d) {
         g.tracks[i].mute = [t[@"mute"] boolValue];
         g.tracks[i].solo = [t[@"solo"] boolValue];
         g.tracks[i].gain = curveFromJSON(t[@"gain"]);
+        g.tracks[i].faderDB = [t[@"faderDB"] doubleValue];
         for (NSDictionary *e in t[@"effects"])
             g.tracks[i].effects.push_back(effectFromJSON(e));
     }

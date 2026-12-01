@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Windows.Forms;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 using D = System.Collections.Generic.Dictionary<string, object>;
 namespace Shengke
 {
@@ -131,13 +132,13 @@ partial class EditorForm
     }
     static D Track(bool mute)
     {
-        return J.Obj("value", 0, "points", new List<D>(), "effects", new List<D>(), "mute", mute, "solo",
+        return J.Obj("faderDB", 0, "value", 0, "points", new List<D>(), "effects", new List<D>(), "mute", mute, "solo",
                      false);
     }
     Panel branchView;
     Action branchApply, branchPlay, branchLeave;
     long branchStart, branchCursor;
-    Action branchTick;
+    Action branchTick, releaseBranch;
     static List<D> CurvePoints(D curve) {
         var points = curve["points"] as List<D>;
         if (points != null)
@@ -218,13 +219,57 @@ partial class EditorForm
                 syncGains.ForEach(sync => sync());
                 positionClock.Invalidate();
             };
-            bool rendered = false;
-            Action changed = () =>
-            {
-                Stop();
+            bool rendered = false, prepared = false, closed = false;
+            int generation = 0, activeGeneration = -1, mixRevision = 0;
+            int rate = Rate, channels = Ch;
+            var reloadTracks = new List<Action>();
+            var debounce = new System.Windows.Forms.Timer { Interval = 180 };
+            CancellationTokenSource refreshCancel = null;
+            Func<D[]> mixControls = () => tracks.Select(t => J.Obj("mute", t.B("mute"), "solo", t.B("solo"),
+                "faderDB", t.N("faderDB"), "value", t.N("value"), "points", CurvePoints(t))).ToArray();
+            Action changed = () => {
+                ++mixRevision;
                 rendered = false;
+                Native.Call("branchConfig", "tracks", mixControls());
                 invalidate();
             };
+            Func<Scratch,string[]> outputs = dir => new[] { dir.File("A.f32"),dir.File("B.f32"),dir.File("C.f32") };
+            Func<string[],D> stemRequest = paths => (D)J.Parse(J.Json(J.Obj("cmd","stems","input",input,
+                "outputs",paths,"rate",rate,"ch",channels,"tracks",tracks)));
+            Action<string[]> installStems = paths => {
+                Native.Call(prepared ? "branchReplace" : "branchOpen", "outputs",paths,
+                    "a",a,"b",b,"tracks",mixControls());
+                prepared = true;
+            };
+            debounce.Tick += async (sender,args) => {
+                debounce.Stop();
+                if (closed || !prepared) return;
+                int revision = generation;
+                var cancel = new CancellationTokenSource();
+                refreshCancel = cancel;
+                using (var cache = new Scratch()) {
+                    try {
+                        var paths = outputs(cache);
+                        var request = stemRequest(paths);
+                        await Task.Run(() => Runtime.Worker(request,cache,cancel.Token));
+                        if (!closed && revision == generation) { installStems(paths); activeGeneration = revision; }
+                    } catch (Exception ex) {
+                        if (!closed && !cancel.IsCancellationRequested && revision == generation)
+                            status.Text = "分路试听刷新失败   " + ex.Message;
+                    } finally {
+                        if (refreshCancel == cancel) refreshCancel = null;
+                        cancel.Dispose();
+                    }
+                }
+            };
+            Action effectsChanged = () => {
+                ++generation;
+                if (refreshCancel != null) refreshCancel.Cancel();
+                debounce.Stop();
+                if (prepared) debounce.Start();
+                changed();
+            };
+            changed();
             Action render = () =>
             {
                 Stop();
@@ -242,8 +287,18 @@ partial class EditorForm
                     Stop();
                     return;
                 }
-                render();
-                StartSound(branchCursor, b - a, null, mixed, false, false);
+                if (!prepared || activeGeneration != generation) {
+                    debounce.Stop();
+                    if (refreshCancel != null) refreshCancel.Cancel();
+                    using (var cache = new Scratch()) {
+                        var paths = outputs(cache);
+                        var request = stemRequest(paths);
+                        Work("准备分路试听", ct => Runtime.Worker(request,cache,ct));
+                        installStems(paths);
+                        activeGeneration = generation;
+                    }
+                }
+                StartSound(branchCursor, b - a, null, null, false, false, true);
             };
             Action apply = () =>
             {
@@ -295,15 +350,10 @@ partial class EditorForm
                 var gain =
                     new StudioNumber { Minimum = -96, Maximum = 18,    DecimalPlaces = 2,
                                         Width = 80,    Increment = .5m, AccessibleName = "轨道音量 dB" };
-                var fader = new StudioSlider { Minimum = -96,
-                                           Maximum = 18,
-                                           AutoSize = false,
-                                           Height = 25,
-                                           Width = 91,
-                                           TickStyle = TickStyle.None,
-                                           AccessibleName = "音量推子" };
+                var fader = new BranchFader { Dock = DockStyle.Left, Width = 42, AccessibleName = "音量推子" };
+                group.Controls.Add(fader);
+                group.Controls.SetChildIndex(fader,1);
                 left.SetFlowBreak(mute, true);
-                left.Controls.Add(fader);
                 left.Controls.Add(gain);
                 var dbLabel = new Label { Text = "dB", AutoSize = true };
                 left.Controls.Add(dbLabel);
@@ -311,18 +361,19 @@ partial class EditorForm
                 bool syncGain = false;
                 Action showGain = () => {
                     syncGain = true;
-                    gain.Value = Math.Min(18, Math.Max(-96, (decimal)CurveValue(track, branchCursor)));
-                    fader.Value = (int)Math.Round(gain.Value);
+                    gain.Value = Math.Min(18, Math.Max(-96, (decimal)track.N("faderDB")));
+                    fader.Value = gain.Value;
+                    fader.Peak = playing == null ? 0 : playing.TrackPeaks[ix];
                     dbLabel.Text = gain.Value == -96 ? "−∞ dB" : "dB";
                     syncGain = false;
                 };
                 syncGains.Add(showGain);
-                var fxlist = new StudioChoice { Width = 166, DropDownStyle = ComboBoxStyle.DropDownList,
+                var fxlist = new StudioChoice { Width = 128, DropDownStyle = ComboBoxStyle.DropDownList,
                                                 AccessibleName = "插入效果器" };
                 left.Controls.Add(fxlist);
                 var param = new StudioChoice { DropDownStyle = ComboBoxStyle.DropDownList, Width = 264, AccessibleName = "自动化参数" };
                 var bypass = new StudioCheck { Text = "旁通", AutoSize = true, Enabled = false };
-                Button removeEffect = null;
+                Button removeEffect = null, editEffect = null;
                 var curves = new List<D>();
                 bool filling = false;
                 D selectedPoint = null, grabbed = null;
@@ -372,7 +423,7 @@ partial class EditorForm
                     fxlist.Enabled = effects.Count > 0;
                     if (effects.Count == 0) fxlist.Items.Add(ix == 0 ? "原声直通" : "未插入效果");
                     fxlist.SelectedIndex = Math.Min(fxlist.Items.Count-1,Math.Max(0,oldEffect));
-                    bypass.Enabled = removeEffect.Enabled = effects.Count > 0;
+                    editEffect.Enabled = bypass.Enabled = removeEffect.Enabled = effects.Count > 0;
                     bypass.Checked = effects.Count > 0 && effects[fxlist.SelectedIndex].B("bypass");
                     refreshParameters();
                     filling = false;
@@ -384,7 +435,7 @@ partial class EditorForm
                     var list = ((object[])Work("列出插件效果",
                                                ct => Runtime.Worker(J.Obj("cmd", "inspect", "path", path,
                                                                           "ch", Ch, "rate", Rate),
-                                                                    tmp, ct)))
+                                                                    tmp, ct), true))
                                    .Cast<D>()
                                    .ToArray();
                     if (list.Length == 0)
@@ -403,13 +454,13 @@ partial class EditorForm
                     req["cmd"] = "inspect";
                     req["ch"] = Ch;
                     req["rate"] = Rate;
-                    var result = ((object[])Work("读取插件参数", ct => Runtime.Worker(req, tmp, ct)))
+                    var result = ((object[])Work("读取插件参数", ct => Runtime.Worker(req, tmp, ct), true))
                                      .Cast<D>()
                                      .First();
                     effects.Add(result);
                     reload();
                     fxlist.SelectedIndex = effects.Count - 1;
-                    changed();
+                    effectsChanged();
                 };
                 var addEffect = Btn(left, "＋", () => Plugins(insert));
                 addEffect.AccessibleName = "插入插件";
@@ -422,9 +473,22 @@ partial class EditorForm
                                 return;
                             effects.RemoveAt(idx);
                             reload();
-                            changed();
+                            effectsChanged();
                         });
                 removeEffect.AccessibleName = "移除插件";
+                editEffect = Btn(left, "编辑", () => {
+                    int index = fxlist.SelectedIndex;
+                    var request = new D(effects[index]);
+                    request["cmd"] = "editPlugin";
+                    request["rate"] = rate;
+                    request["ch"] = channels;
+                    var result = ((object[])Work("编辑插件 · 关闭插件窗口后返回",
+                        ct => Runtime.Worker(request,tmp,ct), true)).Cast<D>().Single();
+                    effects[index] = result;
+                    reload();
+                    effectsChanged();
+                });
+                editEffect.AccessibleName = "打开插件原生编辑器";
                 fxlist.SelectedIndexChanged += (s,e) => {
                     if (filling || effects.Count == 0 || fxlist.SelectedIndex < 0) return;
                     filling = true;
@@ -437,7 +501,7 @@ partial class EditorForm
                     if (filling || fxlist.SelectedIndex < 0 || effects.Count == 0) return;
                     effects[fxlist.SelectedIndex]["bypass"] = bypass.Checked;
                     reload();
-                    changed();
+                    effectsChanged();
                 };
                 foreach (var button in left.Controls.OfType<Button>())
                 {
@@ -445,7 +509,7 @@ partial class EditorForm
                     button.AutoSize = false;
                     button.Size = new Size(36, 25);
                 }
-                left.SetFlowBreak(removeEffect,true);
+                left.SetFlowBreak(editEffect,true);
                 left.Controls.Add(param);
                 left.Controls.Add(bypass);
                 left.Controls.SetChildIndex(bypass, left.Controls.GetChildIndex(dbLabel)+1);
@@ -475,18 +539,14 @@ partial class EditorForm
                 gain.ValueChanged += (s, e) => {
                     if (syncGain)
                         return;
-                    if (CurvePoints(track).Count == 0)
-                        track["value"] = gain.Value;
-                    else
-                        writePoint(track, branchCursor, (double)gain.Value);
-                    if (curve() == track)
-                        val.Value = gain.Value;
+                    track["faderDB"] = gain.Value;
                     changed();
                 };
                 fader.ValueChanged += (s, e) => {
                     if (!syncGain)
                         gain.Value = fader.Value;
                 };
+                Action curveChanged = () => { if (curve() == track) changed(); else effectsChanged(); };
                 Action<bool> commitPoint = fromValue => {
                     var c = curve();
                     long frame = (long)Math.Round(time.Value * Rate) - a;
@@ -503,14 +563,14 @@ partial class EditorForm
                         writePoint(c, frame, value);
                     }
                     branchCursor = frame;
-                    changed();
+                    curveChanged();
                 };
                 Btn(bottom, "写入节点", () => commitPoint(false));
                 Action removePoint = () => {
                     if (selectedPoint != null)
                         CurvePoints(curve()).Remove(selectedPoint);
                     selectedPoint = grabbed = null;
-                    changed();
+                    curveChanged();
                 };
                 Btn(bottom, "删除节点", removePoint);
                 foreach (var entry in new[] { time, val })
@@ -526,8 +586,8 @@ partial class EditorForm
                     0, Math.Min(b - a - 1,
                                 (long)Math.Round(start + (b - a) * x / (zoom * Math.Max(1, plot.Width)))));
                 Func<double, int> yAt = v =>
-                    (int)((1 - (v - low()) / Math.Max(1e-10, high() - low())) * (plot.Height - 10)) + 5;
-                Func<int, double> atY = y => Math.Min(
+                    (int)((1 - (curve() == track ? GainPosition(v) : (v - low()) / Math.Max(1e-10, high() - low()))) * (plot.Height - 10)) + 5;
+                Func<int, double> atY = y => curve() == track ? GainAtPosition(1-(y-5)/(double)Math.Max(1,plot.Height-10)) : Math.Min(
                     high(),
                     Math.Max(low(), low() + (high() - low()) *
                                                 (1 - (y - 5) / (double)Math.Max(1, plot.Height - 10))));
@@ -550,20 +610,21 @@ partial class EditorForm
                 {
                     if (param.SelectedIndex < 0 || plot.Width <= 0 || busy)
                         return;
-                    if (waveCache.Data == null || waveCache.Start != start ||
+                    if (waveCache.Revision != mixRevision || waveCache.Data == null || waveCache.Start != start ||
                         waveCache.Span != (b - a) / zoom || waveCache.Width != plot.Width) {
                         waveCache.Start = start;
                         waveCache.Span = (b - a) / zoom;
                         waveCache.Width = plot.Width;
-                        waveCache.Data = new float[plot.Width * Ch * 2];
-                        Native.sk_peaks(a + start, waveCache.Span, plot.Width, waveCache.Data);
+                        waveCache.Revision = mixRevision;
+                        waveCache.Data = new float[plot.Width * 2];
+                        Native.sk_branch_peaks(ix, a, a + start, waveCache.Span, plot.Width, waveCache.Data);
                     }
                     var peaks = waveCache.Data;
                     float mid = plot.Height * .5f;
                     using (var pen = new Pen(Color.FromArgb(59, 101, 112))) for (int x = 0; x < plot.Width;
                                                                                  x++)
-                        e.Graphics.DrawLine(pen, x, mid - peaks[x * Ch * 2] * mid, x,
-                                            mid - peaks[x * Ch * 2 + 1] * mid);
+                        e.Graphics.DrawLine(pen, x, mid - peaks[x * 2] * mid, x,
+                                            mid - peaks[x * 2 + 1] * mid);
                     int spacing = Math.Max(1, plot.Width / 4);
                     for (int x = 0; x < plot.Width; x += spacing)
                         TextRenderer.DrawText(e.Graphics, Timecode(a + atX(x), Rate), Studio.Small,
@@ -592,8 +653,12 @@ partial class EditorForm
                     Safe(() =>
                          {
                              plot.Focus();
-                             Stop();
+
                              var p = nearest(e.Location);
+                             if (e.Button == MouseButtons.Left && (ModifierKeys & Keys.Alt) != 0) {
+                                 if (p != null) { select(p); removePoint(); }
+                                 return;
+                             }
                              branchCursor = atX(e.X);
                              select(p);
                              if (e.Button == MouseButtons.Right)
@@ -605,7 +670,7 @@ partial class EditorForm
                                      curve() ["value"] = CurveValue(curve(), branchCursor);
                                      CurvePoints(curve()).Clear();
                                      selectedPoint = null;
-                                     changed();
+                                     curveChanged();
                                  });
                                  menu.Closed += (sender, args) => menu.Dispose();
                                  menu.Show(plot, e.Location);
@@ -613,16 +678,16 @@ partial class EditorForm
                              }
                              if (e.Button != MouseButtons.Left)
                                  return;
-                             if (p == null && e.Clicks == 2 && (curve() == track || curve().B("auto"))) {
+                             if (p == null && Math.Abs(yAt(CurveValue(curve(),branchCursor))-e.Y) <= 8 && (curve() == track || curve().B("auto"))) {
                                  writePoint(curve(), branchCursor, atY(e.Y));
-                                 changed();
+                                 curveChanged();
                                  select(selectedPoint);
                              }
                              grabbed = selectedPoint;
                              plot.Capture = grabbed != null;
                          });
                 plot.MouseMove += (s, e) => {
-                    if (grabbed == null || e.Button != MouseButtons.Left)
+                    if (grabbed == null || !plot.Capture)
                         return;
                     var pts = CurvePoints(curve());
                     int i = pts.IndexOf(grabbed);
@@ -633,7 +698,7 @@ partial class EditorForm
                     grabbed["frame"] = Math.Max(lo, Math.Min(hi, atX(e.X)));
                     double value = atY(e.Y);
                     grabbed["value"] = curve() != track && curve().B("discrete") ? Math.Round(value) : value;
-                    changed();
+                    curveChanged();
                     select(grabbed);
                 };
                 plot.MouseUp += (s, e) => {
@@ -659,6 +724,12 @@ partial class EditorForm
                     start = Math.Max(0, Math.Min((b - a) * (1 - 1 / zoom), start));
                     invalidate();
                 };
+                reloadTracks.Add(() => {
+                    mute.Checked = track.B("mute");
+                    solo.Checked = track.B("solo");
+                    reload();
+                    showGain();
+                });
                 reload();
             }
             editor.SizeChanged += (s, e) =>
@@ -669,7 +740,7 @@ partial class EditorForm
             var intro = new Panel { Dock = DockStyle.Top, Height = 60, Padding = new Padding(18,3,12,2) };
             var caption = new Label { Text = "分路处理 · A 原声 / B、C 效果轨", Font = Studio.Title,
                                       Dock = DockStyle.Top, Height = 32 };
-            var hint = new Label { Text = "双击曲线加点 · 拖动调整 · 右键删点 · 滚轮缩放 · Shift 横移     B、C 默认静音",
+            var hint = new Label { Text = "单击曲线加点 · 拖动调整 · Alt 点节点删除 · 滚轮缩放 · Shift 横移     B、C 默认静音",
                                    Font = Studio.Small, Dock = DockStyle.Fill, AutoEllipsis = true };
             intro.Controls.Add(hint);
             intro.Controls.Add(caption);
@@ -677,11 +748,18 @@ partial class EditorForm
             actions.Padding = new Padding(12, 4, 12, 5);
             Btn(actions, "从光标试听", preview);
             Btn(actions, "停止", Stop);
+            Btn(actions, "保存预制", () => SaveBranchPreset(tracks));
+            Btn(actions, "加载预制", () => {
+                if (LoadBranchPreset(tracks,tmp,rate,channels)) {
+                    reloadTracks.ForEach(refresh => refresh());
+                    effectsChanged();
+                }
+            });
             var cancelBranch = Btn(actions, "取消并返回", () => branchLeave());
             var applyBranch = Btn(actions, "应用并返回", apply);
             actions.Resize += (s, e) => {
                 int free = actions.ClientSize.Width - actions.Padding.Horizontal - applyBranch.Width -
-                    cancelBranch.Width - actions.Controls[0].Width - actions.Controls[1].Width - 30;
+                    cancelBranch.Width - actions.Controls.Cast<Control>().Take(4).Sum(c => c.Width+c.Margin.Horizontal) - 20;
                 cancelBranch.Margin = new Padding(Math.Max(3, free), 3, 3, 3);
             };
             Studio.Theme(f);
@@ -689,15 +767,23 @@ partial class EditorForm
             hint.ForeColor = Studio.Dim;
             foreach (Control group in editor.Controls)
                 group.Margin = new Padding(2, 4, 4, 4);
+            releaseBranch = () =>
+            {
+                closed = true;
+                debounce.Stop();
+                debounce.Dispose();
+                if (refreshCancel != null) refreshCancel.Cancel();
+                Stop();
+                Native.Call("branchClose");
+                branchTick = branchPlay = branchLeave = branchApply = releaseBranch = null;
+                branchView = null;
+                tmp.Dispose();
+            };
             branchLeave = () =>
             {
-                Stop();
+                releaseBranch();
                 workspace.Controls.Remove(f);
                 f.Dispose();
-                tmp.Dispose();
-                branchView = null;
-                branchTick = null;
-                branchPlay = branchLeave = branchApply = null;
                 split.Visible = true;
                 editBar.Parent.Visible = true;
                 foreach (ToolStripMenuItem tab in appMenu.DropDownItems)
@@ -708,8 +794,8 @@ partial class EditorForm
             branchView = f;
             branchStart = a;
             branchTick = () => {
-                if (playing != null)
-                    graphs.ForEach(g => g.Invalidate());
+                foreach (var g in graphs) g.Cursor=(ModifierKeys & Keys.Alt)!=0 ? AutomationCursor : Cursors.Arrow;
+                if (playing != null) invalidate();
             };
             tools.Enabled = false;
             branchPlay = preview;
@@ -723,7 +809,7 @@ partial class EditorForm
             f.Show();
             UpdateTransport();
             status.Text =
-                "分路处理   ·   双击添加节点，拖动调整，右键删除或清除自动化，输入时间和数值后按回车";
+                "分路处理   ·   单击曲线添加节点，拖动调整，右键删除或清除自动化，输入时间和数值后按回车";
         }
         catch
         {

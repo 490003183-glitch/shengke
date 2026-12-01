@@ -9,8 +9,8 @@ New-Item -Force -ItemType Directory $out,$obj,(Join-Path $buildRoot temp) | Out-
 $env:TEMP=Join-Path $buildRoot temp
 $env:TMP=$env:TEMP
 $llvm=(Get-ChildItem "$toolRoot/llvm-mingw-*/bin/clang++.exe" | Select-Object -First 1).DirectoryName
-$includes=@('-ICpp','-IThirdParty/qm-dsp','-IThirdParty/qm-dsp/ext/kissfft','-IThirdParty/qm-dsp/ext/kissfft/tools','-IThirdParty/signalsmith','-IThirdParty/vst3','-Dkiss_fft_scalar=double','-DNOMINMAX','-D_USE_MATH_DEFINES')
-$files=@('Cpp/Core.cpp','Cpp/EncryptedAudio.cpp','Cpp/VorbisAudio.cpp','Cpp/KeyAnalysis.cpp','Cpp/PitchShift.cpp','Cpp/PeakProtection.cpp','Cpp/BranchGraph.cpp','Cpp/PluginHost.mm','Windows/Engine.cpp','ThirdParty/vst3/pluginterfaces/base/funknown.cpp','ThirdParty/vst3/pluginterfaces/base/ustring.cpp')
+$includes=@('-ICpp','-IWindows/compat','-IThirdParty/qm-dsp','-IThirdParty/qm-dsp/ext/kissfft','-IThirdParty/qm-dsp/ext/kissfft/tools','-IThirdParty/signalsmith','-IThirdParty/vst3','-Dkiss_fft_scalar=double','-DNOMINMAX','-D_USE_MATH_DEFINES')
+$files=@('Cpp/Core.cpp','ThirdParty/libebur128/ebur128.c','Cpp/EncryptedAudio.cpp','Cpp/VorbisAudio.cpp','Cpp/KeyAnalysis.cpp','Cpp/PitchShift.cpp','Cpp/PeakProtection.cpp','Cpp/BranchGraph.cpp','Cpp/PluginHost.mm','Windows/Engine.cpp','ThirdParty/vst3/pluginterfaces/base/funknown.cpp','ThirdParty/vst3/pluginterfaces/base/ustring.cpp')
 $files+=(Get-ChildItem ThirdParty/qm-dsp -Recurse -File -Include *.cpp,*.c).FullName
 $headers=(Get-ChildItem Cpp,Windows,ThirdParty -Recurse -File -Include *.h,*.hpp,*.inc | Measure-Object LastWriteTimeUtc -Maximum).Maximum
 $objects=foreach($f in $files) {
@@ -22,7 +22,7 @@ $objects=foreach($f in $files) {
     }
     $o
 }
-& "$llvm/clang++.exe" -shared -static @objects -lbcrypt -lole32 -luuid -o "$out/ShengkeEngine.dll"
+& "$llvm/clang++.exe" -shared -static @objects -lbcrypt -lcrypt32 -luser32 -lole32 -luuid -o "$out/ShengkeEngine.dll"
 if($LASTEXITCODE){throw 'Link failed'}
 Copy-Item "$toolRoot/NAudio/lib/net35/NAudio.dll" $out -Force
 $media=(Get-ChildItem "$toolRoot/ffmpeg-*/bin/ffmpeg.exe" | Select-Object -First 1).DirectoryName

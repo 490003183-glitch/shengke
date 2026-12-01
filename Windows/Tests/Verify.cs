@@ -52,6 +52,7 @@ static class Verify
         }
         try
         {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles();
             if (args.Length > 1 && args[1] == "--ui") Parity.Run(args[0], args.Skip(2).FirstOrDefault());
             else {
@@ -213,6 +214,7 @@ static class Verify
             Assert(State().L("frames") == 0, "GUI close file");
             form.Close();
         }
+        LiveChecks.Run(dir);
         ImportedFixtures.Run(dir);
         using (var tmp = new Scratch())
         {
@@ -237,6 +239,11 @@ static class Verify
                 req["rate"] = rate;
                 var fx = (D)((object[])Runtime.Worker(req, tmp, ct))[0];
                 Assert(fx.Rows("parameters").Length > 0, "real VST3 parameter listing");
+                var editReq=new D(fx);
+                editReq["cmd"]="editPlugin"; editReq["ch"]=ch; editReq["rate"]=rate; editReq["closeAfterSeconds"]=.35;
+                var edited=(D)((object[])Runtime.Worker(editReq,tmp,ct))[0];
+                Assert(edited.S("state").Length>0 && edited.S("id")==fx.S("id"),"native VST3 editor saves component state");
+                fx=edited;
                 var fxTrack = new D(track);
                 fxTrack["effects"] = new[] { fx };
                 mix(new[] { muted, fxTrack, muted });

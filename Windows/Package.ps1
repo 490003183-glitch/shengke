@@ -9,6 +9,7 @@ $pkg=Join-Path $Workspace packages
 $env:TEMP=Join-Path $build temp
 $env:TMP=$env:TEMP
 New-Item -Force -ItemType Directory $pkg,"$app/licenses","$build/msi" | Out-Null
+Copy-Item ThirdParty/libebur128/COPYING "$app/licenses/libebur128-MIT.txt" -Force
 Copy-Item LICENSE,LICENSE-MIT,NOTICE.md "$app/licenses" -Force
 Copy-Item "$tools/ffmpeg-*/LICENSE.txt" "$app/licenses/FFmpeg-LGPL.txt" -Force
 Copy-Item "$PSScriptRoot/NAudio-LICENSE.txt","$PSScriptRoot/Dependencies.txt" "$app/licenses" -Force
@@ -38,7 +39,7 @@ foreach($dir in 'app','media','licenses'){
 $wxs=@"
 <?xml version='1.0' encoding='utf-8'?>
 <Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
-<Product Id='{F9E7B3C9-B10B-4DAB-803C-147A72F849CA}' Name='声刻' Language='2052' Codepage='936' Version='0.20.6' Manufacturer='Shengke' UpgradeCode='{E15AC6AC-2D12-494D-B6BA-CB9343B529C1}'>
+<Product Id='{32898A66-58EA-40B3-9838-01D81F38C57A}' Name='声刻' Language='2052' Codepage='936' Version='0.23.0' Manufacturer='Shengke' UpgradeCode='{E15AC6AC-2D12-494D-B6BA-CB9343B529C1}'>
 <Package InstallerVersion='500' Compressed='yes' InstallScope='perUser' Platform='x64' SummaryCodepage='936'/>
 <MajorUpgrade DowngradeErrorMessage='已安装较新版本的声刻。'/><MediaTemplate EmbedCab='yes' CompressionLevel='high'/>
 <Property Id='INSTALLDIR' Secure='yes'><RegistrySearch Id='PreviousInstallDir' Type='raw' Root='HKCU' Key='Software\Shengke\Install' Name='Location' Win64='yes'/></Property>
@@ -64,5 +65,5 @@ $license=[IO.File]::ReadAllText("$root/LICENSE").Replace('\','\\').Replace('{','
 [IO.File]::WriteAllText("$build/msi/license.rtf","{\rtf1\ansi\deff0{\fonttbl{\f0 Courier New;}}\fs18 "+$license+"}",[Text.Encoding]::ASCII)
 & "$tools/wix/candle.exe" -nologo -arch x64 -out "$build/msi/setup.wixobj" "$build/msi/setup.wxs"
 if($LASTEXITCODE){throw 'WiX compilation failed'}
-& "$tools/wix/light.exe" -nologo -sval -ext WixUIExtension -ext WixUtilExtension -cultures:zh-CN -spdb -out "$pkg/Shengke-0.20.6-Windows-x64.msi" "$build/msi/setup.wixobj"
+& "$tools/wix/light.exe" -nologo -sval -ext WixUIExtension -ext WixUtilExtension -cultures:zh-CN -spdb -out "$pkg/Shengke-0.23.0-Windows-x64.msi" "$build/msi/setup.wixobj"
 if($LASTEXITCODE){throw 'MSI linking failed'}

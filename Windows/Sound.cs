@@ -18,8 +18,15 @@ sealed class SourceSamples : ISampleProvider
     readonly bool loop, boundaryFade;
     readonly FileStream raw;
     public float Left, Right;
+    public readonly float[] TrackPeaks = new float[3];
+    readonly bool branch;
+    readonly object meterLock = new object();
+    IntPtr meter;
+    readonly double[] loudness = new double[4];
+    public double[] Loudness { get { lock(meterLock) return (double[])loudness.Clone(); } }
+    public void ResetLoudness() { lock(meterLock) { Native.sk_meter_reset(meter); Array.Clear(loudness,0,4); } }
     float[] block = new float[0];
-    public SourceSamples(int rate, int channels, long start, long end, bool repeat, string path, bool fade)
+    public SourceSamples(int rate, int channels, long start, long end, bool repeat, string path, bool fade, bool branchMix = false)
     {
         WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(rate, channels);
         first = start;
@@ -27,11 +34,14 @@ sealed class SourceSamples : ISampleProvider
         last = end;
         loop = repeat;
         boundaryFade = fade;
+        branch = branchMix;
         if (path != null)
             raw = File.OpenRead(path);
+        meter = Native.sk_meter_new(rate,channels);
     }
     public void Close()
     {
+        lock(meterLock) { Native.sk_meter_free(meter); meter=IntPtr.Zero; }
         if (raw != null)
             raw.Close();
     }
@@ -47,7 +57,7 @@ sealed class SourceSamples : ISampleProvider
                     break;
                 Position = first;
             }
-            int frames = (int)Math.Min(Math.Min(2048, (count - done) / ch), last - Position), n = frames * ch;
+            int frames = (int)Math.Min(Math.Min(512, (count - done) / ch), last - Position), n = frames * ch;
             if (block.Length < n)
                 block = new float[n];
             if (raw != null)
@@ -64,7 +74,7 @@ sealed class SourceSamples : ISampleProvider
                 }
                 Buffer.BlockCopy(bytes, 0, block, 0, bytes.Length);
             }
-            else if (Native.sk_stream(Position, frames, block) != frames)
+            else if ((branch ? Native.sk_branch_stream(Position, frames, block, TrackPeaks) : Native.sk_stream(Position, frames, block)) != frames)
                 throw new InvalidOperationException("音频试听渲染失败。");
             for (int i = 0; i < frames; i++)
             {
@@ -72,10 +82,11 @@ sealed class SourceSamples : ISampleProvider
                               ? (float)Math.Min(1, (last - Position - i) / (WaveFormat.SampleRate * .1))
                               : 1;
                 for (int c = 0; c < ch; c++)
-                    buffer[offset + done + i * ch + c] = block[i * ch + c] * g;
+                    buffer[offset + done + i * ch + c] = (block[i * ch + c] *= g);
                 l = Math.Max(l, Math.Abs(block[i * ch]));
                 r = Math.Max(r, Math.Abs(block[i * ch + ch - 1]));
             }
+            lock(meterLock) Native.sk_meter_feed(meter,block,frames,loudness);
             Position += frames;
             done += n;
         }
