@@ -1,0 +1,30 @@
+Shengke for Windows, x64 · 0.20.2
+Upstream source 5725d428340a2bb5bb76c09f9a86c1c1d2ed7cf1
+https://github.com/490003183-glitch/shengke
+
+The Windows editing engine, GUI, worker, tests and build scripts are in
+CorrespondingSource.zip together with the original project's dependency notices.
+The upstream licensing terms can be found in LICENSE, LICENSE-MIT and NOTICE.md.
+
+NAudio 1.10.0, Mark Heath and contributors, Microsoft Public License
+https://github.com/naudio/NAudio/tree/v1.10.0
+See NAudio-LICENSE.txt. The net35 managed assembly is distributed separately.
+
+FFmpeg n8.1.3-1018-g945159fc5b, LGPL v3 build, external command-line tools
+https://github.com/FFmpeg/FFmpeg/tree/945159fc5b
+Windows build scripts, configuration, dependencies and distribution
+https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45
+See FFmpeg-LGPL.txt. Run media/ffmpeg.exe -buildconf for full configuration.
+The command-line programs and shared libraries can be replaced in media/.
+
+JSON for Modern C++ 3.12.0, Niels Lohmann and contributors, MIT
+https://github.com/nlohmann/json/releases/tag/v3.12.0
+Full header and license in ThirdParty/nlohmann in the source archive.
+
+Build tools (only needed for development)
+LLVM-MinGW UCRT x64, 20261117
+https://github.com/mstorsjo/llvm-mingw/releases/tag/20261117
+WiX Toolset 3.14.1
+https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm
+Windows includes .NET Framework on supported Windows 10/11 x64 installations.
+
