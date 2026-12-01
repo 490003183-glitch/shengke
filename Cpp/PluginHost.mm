@@ -1,7 +1,16 @@
 #include "PluginHost.hpp"
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#undef GetMessage
+#undef max
+#undef min
+#include <filesystem>
+#else
 #include "BranchJSON.hpp"
 #import <AppKit/AppKit.h>
 #import <AudioToolbox/AudioToolbox.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -20,6 +29,7 @@
 
 namespace sk {
 namespace {
+#ifndef _WIN32
 void auOK(OSStatus s, const char *what) {
     if (s)
         throw std::runtime_error(std::string(what) + " (" + std::to_string(s) + ")");
@@ -201,6 +211,7 @@ class AUProcessor final : public HostedProcessor {
         }
     }
 };
+#endif
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 bool iidEqual(const TUID a, const FUID &b) {
@@ -488,6 +499,35 @@ struct Host : IHostApplication, IComponentHandler {
     }
 };
 struct VSTModule {
+#ifdef _WIN32
+    HMODULE library = nullptr;
+    IPluginFactory *factory = nullptr;
+    using Entry = bool (PLUGIN_API *)();
+    Entry finish = nullptr;
+    explicit VSTModule(const std::string &path) {
+        auto binary = std::filesystem::u8path(path);
+        if (std::filesystem::is_directory(binary))
+            binary = binary / "Contents" / "x86_64-win" / binary.filename();
+        library = LoadLibraryExW(binary.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        if (!library) throw std::runtime_error("无法加载此 Windows x64 VST3 或其依赖。");
+        auto start = reinterpret_cast<Entry>(GetProcAddress(library, "InitDll"));
+        bool ready = !start || start();
+        if (ready) finish = reinterpret_cast<Entry>(GetProcAddress(library, "ExitDll"));
+        using Factory = IPluginFactory *(PLUGIN_API *)();
+        auto get = reinterpret_cast<Factory>(GetProcAddress(library, "GetPluginFactory"));
+        if (ready && get) factory = get();
+        if (!factory) {
+            if (finish) finish();
+            FreeLibrary(library);
+            throw std::runtime_error("VST3 未提供可用的插件工厂。");
+        }
+    }
+    ~VSTModule() {
+        if (factory) factory->release();
+        if (finish) finish();
+        if (library) FreeLibrary(library);
+    }
+#else
     CFBundleRef bundle = nullptr;
     IPluginFactory *factory = nullptr;
     bool entered = false;
@@ -528,6 +568,7 @@ struct VSTModule {
             CFRelease(bundle);
         }
     }
+#endif
     std::vector<HostedEffect> effects(const HostedEffect &base) {
         std::vector<HostedEffect> result;
         for (int32 i = 0; i < factory->countClasses(); ++i) {
@@ -550,11 +591,26 @@ void vstOK(tresult r, const char *what) {
     if (r != kResultOk)
         throw std::runtime_error(std::string(what) + " (" + std::to_string(r) + ")");
 }
+void processingOK(tresult result, const char *what) {
+    // Some processors implement processing in process() and return E_NOTIMPL for this notification.
+    if (result != kNotImplemented) vstOK(result, what);
+}
 std::string utf16(const TChar *s) {
+#ifdef _WIN32
+    auto value = reinterpret_cast<const wchar_t *>(s);
+    int size = WideCharToMultiByte(CP_UTF8, 0, value, -1, nullptr, 0, nullptr, nullptr);
+    std::string result(size, 0);
+    if (size) {
+        WideCharToMultiByte(CP_UTF8, 0, value, -1, result.data(), size, nullptr, nullptr);
+        result.pop_back();
+    }
+    return result;
+#else
     return branchText([[NSString alloc]
         initWithCharacters:reinterpret_cast<const unichar *>(s)
                     length:std::char_traits<char16_t>::length(
                                reinterpret_cast<const char16_t *>(s))]);
+#endif
 }
 class VSTProcessor final : public HostedProcessor {
     VSTModule module;
@@ -684,18 +740,18 @@ class VSTProcessor final : public HostedProcessor {
             vstOK(processor->setupProcessing(setup), "VST3 处理设置失败");
             vstOK(component->setActive(true), "VST3 激活失败");
             active = true;
-            vstOK(processor->setProcessing(true), "VST3 启动失败");
+            processingOK(processor->setProcessing(true), "VST3 启动失败");
             processing = true;
             if (!e.parameters.empty()) {
                 float dummy[2]{};
                 process(dummy, dummy, 0, 0, e.parameters);
-                vstOK(processor->setProcessing(false), "VST3 参数准备失败");
+                processingOK(processor->setProcessing(false), "VST3 参数准备失败");
                 processing = false;
                 vstOK(component->setActive(false), "VST3 参数准备失败");
                 active = false;
                 vstOK(component->setActive(true), "VST3 参数更新失败");
                 active = true;
-                vstOK(processor->setProcessing(true), "VST3 参数更新失败");
+                processingOK(processor->setProcessing(true), "VST3 参数更新失败");
                 processing = true;
             }
         } catch (...) {
@@ -793,8 +849,10 @@ class VSTProcessor final : public HostedProcessor {
 } // namespace
 std::unique_ptr<HostedProcessor> createHostedProcessor(const HostedEffect &e, double rate,
                                                        int channels) {
+#ifndef _WIN32
     if (e.format == "AU")
         return std::make_unique<AUProcessor>(e, rate, channels);
+#endif
     if (e.format == "VST3")
         return std::make_unique<VSTProcessor>(e, rate, channels);
     throw std::runtime_error("此分路支持 AU 和 VST3 音频效果器；VST2 尚不支持加载。");

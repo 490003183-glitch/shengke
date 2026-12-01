@@ -1,6 +1,15 @@
+#ifdef _WIN32
+#include "../Windows/Decode.hpp"
+#else
 #include "EncryptedAudio.hpp"
+#endif
 #include "../ThirdParty/unlock-music/Decrypt.hpp"
+#ifdef _WIN32
+#include <windows.h>
+#include <bcrypt.h>
+#else
 #include <CommonCrypto/CommonCryptor.h>
+#endif
 #include <cstring>
 #include <fstream>
 
@@ -135,9 +144,23 @@ DecodedPayload decodeMusicFile(const std::filesystem::path &p,
         Bytes plain(n + 16);
         size_t actual = 0;
         constexpr char key[] = "hzHRAmso5kInbaxW";
+#ifdef _WIN32
+        BCRYPT_ALG_HANDLE alg = nullptr;
+        BCRYPT_KEY_HANDLE handle = nullptr;
+        ULONG count = 0;
+        NTSTATUS status = BCryptOpenAlgorithmProvider(&alg, BCRYPT_AES_ALGORITHM, nullptr, 0);
+        if (status >= 0) status = BCryptSetProperty(alg, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_ECB, sizeof(BCRYPT_CHAIN_MODE_ECB), 0);
+        if (status >= 0) status = BCryptGenerateSymmetricKey(alg, &handle, nullptr, 0, (PUCHAR)key, 16, 0);
+        if (status >= 0) status = BCryptDecrypt(handle, encrypted.data(), (ULONG)encrypted.size(), nullptr, nullptr, 0, plain.data(), (ULONG)plain.size(), &count, BCRYPT_BLOCK_PADDING);
+        if (handle) BCryptDestroyKey(handle);
+        if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+        actual = count;
+        constexpr int kCCSuccess = 0;
+#else
         auto status = CCCrypt(kCCDecrypt, kCCAlgorithmAES, kCCOptionECBMode | kCCOptionPKCS7Padding,
                               key, 16, nullptr, encrypted.data(), encrypted.size(), plain.data(),
                               plain.size(), &actual);
+#endif
         if (status != kCCSuccess || actual <= 17 ||
             std::memcmp(plain.data(), "neteasecloudmusic", 17) != 0)
             throw std::runtime_error("文件损坏：NCM 密钥校验失败。");

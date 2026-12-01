@@ -1,4 +1,8 @@
+#ifdef _WIN32
+#include "../Windows/Decode.hpp"
+#else
 #include "AudioFile.hpp"
+#endif
 #include <array>
 #include <cstring>
 #include <fstream>
@@ -17,7 +21,12 @@ struct VorbisHandle {
     stb_vorbis *value;
     explicit VorbisHandle(const std::filesystem::path &p) {
         int error = 0;
+        #ifdef _WIN32
+        FILE *input=_wfopen(p.c_str(),L"rb");
+        value=input ? stb_vorbis_open_file(input,1,&error,nullptr) : nullptr;
+#else
         value = stb_vorbis_open_filename(p.c_str(), &error, nullptr);
+#endif
         if (!value)
             throw std::runtime_error("文件损坏或内部 Ogg 编码暂不支持（当前支持单流 Vorbis）。");
     }
@@ -88,6 +97,7 @@ static uint64_t validateOgg(const std::filesystem::path &p) {
         throw std::runtime_error("文件损坏：Ogg 结束页缺失或时长无效。");
     return granule;
 }
+#ifndef _WIN32
 Encoding inspectVorbis(const std::filesystem::path &p) {
     VorbisHandle decoder(p);
     auto info = stb_vorbis_get_info(decoder.value);
@@ -99,6 +109,7 @@ Encoding inspectVorbis(const std::filesystem::path &p) {
     e.format.mChannelsPerFrame = info.channels;
     return e;
 }
+#endif
 Document readVorbis(const std::filesystem::path &p, const std::function<void(double)> &progress,
                     uint64_t maxBytes) {
     uint64_t length = validateOgg(p);
