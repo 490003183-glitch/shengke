@@ -488,6 +488,9 @@ static void plain(NSButton *button, NSString *name) {
         self.monitor.action = @selector(volumeChanged:);
         [self.monitor setAccessibilityLabel:@"监听音量"];
         [self addSubview:self.monitor];
+        self.loudnessView = [[SKLoudnessView alloc] initWithFrame:NSZeroRect];
+        self.loudnessView.owner = owner;
+        [self addSubview:self.loudnessView];
         self.busyOverlay = [[SKBusyOverlay alloc] initWithFrame:self.bounds];
         self.busyOverlay.owner = owner;
         self.busyOverlay.hidden = YES;
@@ -497,7 +500,7 @@ static void plain(NSButton *button, NSString *name) {
 }
 - (void)layout {
     [super layout];
-    double w = self.bounds.size.width, h = self.bounds.size.height, side = w - 280, t = h - 118;
+    double w = self.bounds.size.width, h = self.bounds.size.height, side = w - 386, t = h - 118;
     double x = w - 548;
     double quickWidth = self.quickTools.buttons.count * 50 + 30;
     double fileWidth = std::clamp(x - 196 - quickWidth - 36, 100., 360.);
@@ -541,6 +544,7 @@ static void plain(NSButton *button, NSString *name) {
     self.amplitude.frame = NSMakeRect(side - 91, t - 32, 82, 23);
     self.tabs.frame = NSMakeRect(side + 14, 150, 252, 25);
     self.inspectorScroll.frame = NSMakeRect(side, 186, 280, t - 186);
+    self.loudnessView.frame = NSMakeRect(w - 106, 137, 106, t - 137);
     NSView *inspector = self.tabs.selectedSegment == 2 ? self.owner.keyInspector : self.inspector;
     if (inspector && self.inspectorScroll.documentView != inspector) {
         self.inspectorScroll.documentView = inspector;
@@ -574,14 +578,14 @@ static void plain(NSButton *button, NSString *name) {
         self.follow.hidden = self.amplitude.hidden = YES;
         for (int i = 0; i < 4; ++i)
             self.editButtons[i].hidden = YES;
-        self.owner.branchWorkspace.frame = NSMakeRect(0, 74, w, t - 74);
+        self.owner.branchWorkspace.frame = NSMakeRect(0, 74, w - 106, t - 74);
     }
     [self.wave updateKnob];
 }
 - (void)drawRect:(NSRect)r {
     [bg() setFill];
     fill(self.bounds);
-    double w = self.bounds.size.width, h = self.bounds.size.height, side = w - 280, t = h - 118;
+    double w = self.bounds.size.width, h = self.bounds.size.height, side = w - 386, t = h - 118;
     [panelColor() setFill];
     fill(NSMakeRect(0, 0, w, 74));
     fill(NSMakeRect(side, 137, 280, t - 137));
@@ -610,11 +614,11 @@ static void plain(NSButton *button, NSString *name) {
     }
     for (double x : {108., 359.})
         line(NSMakePoint(x, 93), NSMakePoint(x, 119), color(1, 1, 1, .1));
-    textIn(@"空格 播放/停止 · , 暂停", NSMakeRect(w - 224, 101, 204, 18), 11, secondary(), NO, NO,
+    if (!self.owner.branchWorkspace) textIn(@"空格 播放/停止 · , 暂停", NSMakeRect(w - 224, 101, 204, 18), 11, secondary(), NO, NO,
            NSTextAlignmentRight);
     if (self.owner->editor.state.audio.frames()) {
         label(@"全局总览", NSMakePoint(18, 149), 11, secondary());
-        textIn(@"滚轮随指针缩放 · 旋钮调音量 · 选区拖出 WAV",
+        textIn(@"滚轮缩放 · 单击补偿线加点 · ⌥删点 · 选区拖出 WAV",
                NSMakeRect(150, 149, side - (self.keyExecute.hidden ? 168 : 296), 18), 11,
                secondary(), NO, NO, NSTextAlignmentRight);
         line(NSMakePoint(0, 235), NSMakePoint(side, 235), color(1, 1, 1, .07));
@@ -773,10 +777,10 @@ static void plain(NSButton *button, NSString *name) {
     BOOL transport = [o canEdit] || (branching && !o.branchBusy);
     play.symbol =
         o.playing || o.paused || (branching && o.branchBusy) ? @"stop.fill" : @"play.fill";
-    play.enabled = ([o canEdit] || branching) && o->editor.state.audio.frames() > 0;
+    play.enabled = ([o canEdit] || branching || (o.volumeCommitPending && (o.playing || o.paused))) && o->editor.state.audio.frames() > 0;
     [play setAccessibilityLabel:o.playing || o.paused ? @"停止播放" : @"播放"];
     SKActionButton *pause = (SKActionButton *)self.transportButtons[2];
-    pause.enabled = (o.playing || o.paused) && transport;
+    pause.enabled = (o.playing || o.paused) && (transport || o.volumeCommitPending);
     pause.tint = o.paused ? mint() : color(1, 1, 1, .85);
     SKActionButton *record = (SKActionButton *)self.transportButtons[3];
     record.enabled = !o.busy && !o.panelOpen;
@@ -796,6 +800,7 @@ static void plain(NSButton *button, NSString *name) {
         v.needsDisplay = YES;
     self.mute.needsDisplay = YES;
     [self.meters refresh];
+    self.loudnessView.needsDisplay = YES;
     self.wave.needsDisplay = YES;
 }
 - (void)mouseDown:(NSEvent *)e {

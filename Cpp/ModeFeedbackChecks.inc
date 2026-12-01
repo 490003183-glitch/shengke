@@ -187,10 +187,13 @@
         a.gain.currentEditor.string = @"-6";
         [self.root.transportButtons[1] performClick:nil];
         wait();
-        check(branchGraph.tracks[0].gain.value == -6 && self.playing && self.previewing &&
+        check(branchGraph.tracks[0].faderDB == -6 && self.playing && self.previewing &&
                   editor.state.audio.revision == original.revision,
               "main play commits pending field and auditions draft without editing");
-        auto preview = playback.samples({0, n});
+        auto preview = parallelSource.samples({0, n});
+        auto mixedPreview = [self branchPlaybackSamples:parallelRange];
+        std::copy(mixedPreview.begin(), mixedPreview.end(),
+                  preview.begin() + parallelRange.begin * parallelSource.channels);
         [self.root.transportButtons[2] performClick:nil];
         check(self.paused && !self.playing, "main pause controls branch preview");
         [self.root.transportButtons[2] performClick:nil];

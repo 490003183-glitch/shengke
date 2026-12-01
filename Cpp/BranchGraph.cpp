@@ -4,30 +4,49 @@
 #include <stdexcept>
 
 namespace sk {
-double AutomationCurve::at(int64_t frame) const {
-    if (points.empty())
-        return value;
-    auto hi = std::upper_bound(points.begin(), points.end(), frame,
-                               [](int64_t f, const auto &p) { return f < p.frame; });
-    if (hi == points.begin())
-        return hi->value;
-    if (hi == points.end())
-        return points.back().value;
-    const auto &a = *(hi - 1);
-    return a.value + (hi->value - a.value) * double(frame - a.frame) / (hi->frame - a.frame);
+static double trackGain(const BranchGraph &g, int t, int64_t f) {
+    if (!branchAudible(g, t))
+        return 0;
+    return branchGain(g.tracks[t].faderDB) * curveGain(g.tracks[t].gain.at(f));
 }
-void AutomationCurve::put(int64_t frame, double v) {
-    if (frame < 0 || !std::isfinite(v))
-        throw std::runtime_error("自动化节点无效。");
-    auto it = std::lower_bound(points.begin(), points.end(), frame,
-                               [](const auto &p, int64_t f) { return p.frame < f; });
-    if (it != points.end() && it->frame == frame)
-        it->value = v;
-    else
-        points.insert(it, {frame, v});
+void BranchMixer::configure(const BranchGraph &g, double rate, bool immediate) {
+    graph = g;
+    rampLength = std::max(1, int(std::llround(rate * .01)));
+    if (immediate)
+        initial = true;
+    ramp = rampLength;
 }
-double branchGain(double db) {
-    return db <= branchSilenceDB ? 0 : std::pow(10., std::min(18., db) / 20);
+std::vector<float> BranchMixer::mix(const BranchStems &stems, int channels, int64_t offset,
+                                    int64_t frames, std::array<float, 3> *peaks) {
+    if (channels < 1 || channels > 2 || offset < 0 || frames < 0)
+        throw std::runtime_error("分路混音范围无效。");
+    for (const auto &s : stems)
+        if (uint64_t(offset + frames) * channels > s.size())
+            throw std::runtime_error("分路试听数据不完整。");
+    if (peaks)
+        peaks->fill(0);
+    if (initial)
+        ramp = 0;
+    std::vector<float> result(size_t(frames) * channels);
+    for (int64_t f = 0; f < frames; ++f) {
+        for (int t = 0; t < 3; ++t) {
+            double target = trackGain(graph, t, offset + f);
+            if (initial || !ramp)
+                gains[t] = target;
+            else
+                gains[t] += (target - gains[t]) / ramp;
+            for (int c = 0; c < channels; ++c) {
+                float v = float(stems[t][(offset + f) * channels + c] * gains[t]);
+                result[f * channels + c] += v;
+                if (peaks)
+                    (*peaks)[t] = std::max((*peaks)[t], std::abs(v));
+            }
+        }
+        initial = false;
+        if (ramp)
+            --ramp;
+    }
+    return result;
 }
 bool branchAudible(const BranchGraph &g, int i) {
     bool solo = std::any_of(g.tracks.begin(), g.tracks.end(), [](auto &t) { return t.solo; });
@@ -93,10 +112,7 @@ std::vector<float> renderBranches(const std::vector<float> &source, double rate,
             if (f % 4096 == 0)
                 check();
             // Interpolate the last 6 dB into true silence rather than step at -infinity.
-            double db = g.tracks[t].gain.at(f);
-            double gain = branchGain(db);
-            if (db > branchSilenceDB && db < -90)
-                gain *= (db - branchSilenceDB) / 6;
+            double gain = trackGain(g, t, f);
             for (int c = 0; c < channels; ++c) {
                 float &v = mix[f * channels + c];
                 v += float(rendered[f * channels + c] * gain);

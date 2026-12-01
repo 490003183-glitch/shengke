@@ -1,8 +1,11 @@
 #include "PluginHost.hpp"
 #include "BranchJSON.hpp"
 #import <AppKit/AppKit.h>
+#import <AudioToolbox/AUCocoaUIView.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <CoreAudioKit/AUGenericView.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -10,6 +13,7 @@
 #define INIT_CLASS_IID
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/base/ipluginbase.h"
+#include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "pluginterfaces/vst/ivstevents.h"
@@ -20,6 +24,23 @@
 
 namespace sk {
 namespace {
+std::string encodeState(NSData *data) {
+    if (!data || data.length > 64 * 1024 * 1024)
+        throw std::runtime_error("插件状态无效或过大。");
+    return branchText([data base64EncodedStringWithOptions:0]);
+}
+NSData *decodeState(const std::string &state) {
+    NSData *data = [[NSData alloc] initWithBase64EncodedString:branchString(state) options:0];
+    if (!data || data.length > 64 * 1024 * 1024)
+        throw std::runtime_error("插件预制状态已损坏。");
+    return data;
+}
+class NativeProcessor : public HostedProcessor {
+  public:
+    virtual NSView *openEditor(NSWindow *) = 0;
+    virtual void closeEditor() {}
+    virtual void flushEditor() {}
+};
 void auOK(OSStatus s, const char *what) {
     if (s)
         throw std::runtime_error(std::string(what) + " (" + std::to_string(s) + ")");
@@ -31,7 +52,7 @@ OSType code(NSString *s) {
     return uint32_t((uint8_t)p[0]) << 24 | uint32_t((uint8_t)p[1]) << 16 |
            uint32_t((uint8_t)p[2]) << 8 | (uint8_t)p[3];
 }
-class AUProcessor final : public HostedProcessor {
+class AUProcessor final : public NativeProcessor {
     AudioUnit unit = nullptr;
     int channels;
     double rate;
@@ -89,6 +110,18 @@ class AUProcessor final : public HostedProcessor {
                                       kAudioUnitScope_Input, 0, &callback, sizeof callback),
                  "AU 输入连接失败");
             auOK(AudioUnitInitialize(unit), "AU 初始化失败");
+            if (!e.state.empty()) {
+                id plist = [NSPropertyListSerialization propertyListWithData:decodeState(e.state)
+                                                                     options:NSPropertyListImmutable
+                                                                      format:nil
+                                                                       error:nil];
+                if (![plist isKindOfClass:NSDictionary.class])
+                    throw std::runtime_error("AU 预制状态损坏。");
+                CFPropertyListRef value = (__bridge CFPropertyListRef)plist;
+                auOK(AudioUnitSetProperty(unit, kAudioUnitProperty_ClassInfo,
+                                          kAudioUnitScope_Global, 0, &value, sizeof(value)),
+                     "AU 状态恢复失败");
+            }
             for (auto &p : e.parameters) {
                 double v = std::clamp(p.curve.at(0), p.minimum, p.maximum);
                 if (p.discrete)
@@ -114,6 +147,50 @@ class AUProcessor final : public HostedProcessor {
         AudioUnitGetProperty(unit, kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0, &seconds,
                              &n);
         return int(std::llround(seconds * rate));
+    }
+    void saveState(HostedEffect &e) override {
+        CFPropertyListRef value = nullptr;
+        UInt32 bytes = sizeof(value);
+        auOK(AudioUnitGetProperty(unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0,
+                                  &value, &bytes),
+             "AU 状态读取失败");
+        id plist = CFBridgingRelease(value);
+        e.state = encodeState([NSPropertyListSerialization
+            dataWithPropertyList:plist
+                          format:NSPropertyListBinaryFormat_v1_0
+                         options:0
+                           error:nil]);
+    }
+    NSView *openEditor(NSWindow *) override {
+        UInt32 bytes = 0;
+        Boolean writable = false;
+        NSView *view = nil;
+        if (!AudioUnitGetPropertyInfo(unit, kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global, 0,
+                                      &bytes, &writable) &&
+            bytes >= sizeof(AudioUnitCocoaViewInfo)) {
+            std::vector<char> data(bytes);
+            auOK(AudioUnitGetProperty(unit, kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global, 0,
+                                      data.data(), &bytes),
+                 "AU 界面读取失败");
+            auto *info = reinterpret_cast<AudioUnitCocoaViewInfo *>(data.data());
+            NSBundle *bundle =
+                [NSBundle bundleWithURL:(__bridge NSURL *)info->mCocoaAUViewBundleLocation];
+            [bundle load];
+            unsigned count =
+                (bytes - offsetof(AudioUnitCocoaViewInfo, mCocoaAUViewClass)) / sizeof(CFStringRef);
+            for (unsigned i = 0; i < count; ++i) {
+                Class cls = [bundle classNamed:(__bridge NSString *)info->mCocoaAUViewClass[i]];
+                id factory = [[cls alloc] init];
+                if (!view && [factory respondsToSelector:@selector(uiViewForAudioUnit:withSize:)])
+                    view = [(id<AUCocoaUIBase>)factory uiViewForAudioUnit:unit
+                                                                 withSize:NSMakeSize(900, 550)];
+                if (info->mCocoaAUViewClass[i])
+                    CFRelease(info->mCocoaAUViewClass[i]);
+            }
+            if (info->mCocoaAUViewBundleLocation)
+                CFRelease(info->mCocoaAUViewBundleLocation);
+        }
+        return view ?: [[AUGenericView alloc] initWithAudioUnit:unit];
     }
     std::vector<EffectParameter> parameters() override {
         UInt32 bytes = 0;
@@ -441,6 +518,7 @@ struct Message : IMessage {
     }
 };
 struct Host : IHostApplication, IComponentHandler {
+    std::function<void(ParamID, ParamValue)> edited;
     STACK_REFS
     tresult PLUGIN_API queryInterface(const TUID i, void **o) override {
         *o = nullptr;
@@ -477,7 +555,9 @@ struct Host : IHostApplication, IComponentHandler {
     tresult PLUGIN_API beginEdit(ParamID) override {
         return kResultOk;
     }
-    tresult PLUGIN_API performEdit(ParamID, ParamValue) override {
+    tresult PLUGIN_API performEdit(ParamID id, ParamValue value) override {
+        if (edited)
+            edited(id, value);
         return kResultOk;
     }
     tresult PLUGIN_API endEdit(ParamID) override {
@@ -519,12 +599,9 @@ struct VSTModule {
         if (factory)
             factory->release();
         if (bundle) {
-            using Exit = bool (*)();
-            auto exit = reinterpret_cast<Exit>(
-                CFBundleGetFunctionPointerForName(bundle, CFSTR("bundleExit")));
-            if (entered && exit)
-                exit();
-            CFBundleUnloadExecutable(bundle);
+            // Cocoa views/timers can leave autoreleased objects until the worker's final pool
+            // drains. Unloading their code here makes objc_release jump into unmapped memory.
+            // This isolated worker exits after its one job; keep the module mapped until exit.
             CFRelease(bundle);
         }
     }
@@ -556,9 +633,30 @@ std::string utf16(const TChar *s) {
                     length:std::char_traits<char16_t>::length(
                                reinterpret_cast<const char16_t *>(s))]);
 }
-class VSTProcessor final : public HostedProcessor {
+struct EditorFrame : IPlugFrame {
+    NSWindow *window = nil;
+    STACK_REFS
+    tresult PLUGIN_API queryInterface(const TUID i, void **o) override {
+        *o = nullptr;
+        if (iidEqual(i, IPlugFrame::iid) || iidEqual(i, FUnknown::iid))
+            *o = static_cast<IPlugFrame *>(this);
+        return *o ? kResultOk : kNoInterface;
+    }
+    tresult PLUGIN_API resizeView(IPlugView *view, ViewRect *rect) override {
+        if (!window || !view || !rect || rect->getWidth() < 1 || rect->getHeight() < 1 ||
+            rect->getWidth() > 8192 || rect->getHeight() > 8192)
+            return kInvalidArgument;
+        [window setContentSize:NSMakeSize(rect->getWidth(), rect->getHeight())];
+        return view->onSize(rect);
+    }
+};
+class VSTProcessor final : public NativeProcessor {
     VSTModule module;
     Host host;
+    EditorFrame editorFrame;
+    IPlugView *editorView = nullptr;
+    bool editorAttached = false;
+    std::map<ParamID, ParamValue> edits;
     IComponent *component = nullptr;
     IAudioProcessor *processor = nullptr;
     IEditController *controller = nullptr;
@@ -571,6 +669,7 @@ class VSTProcessor final : public HostedProcessor {
     std::vector<std::vector<std::vector<float>>> inData, outData;
     std::vector<std::vector<float *>> inPointers, outPointers;
     void release() {
+        closeEditor();
         if (processor && processing)
             processor->setProcessing(false);
         if (component && active)
@@ -662,10 +761,30 @@ class VSTProcessor final : public HostedProcessor {
                 controllerLink->connect(componentLink);
             }
             MemoryStream state;
+            if (!e.state.empty()) {
+                NSData *data = decodeState(e.state);
+                state.data.assign(static_cast<const char *>(data.bytes),
+                                  static_cast<const char *>(data.bytes) + data.length);
+                vstOK(component->setState(&state), "VST3 状态恢复失败");
+                state.at = 0;
+            }
+            state.data.clear();
+            state.at = 0;
             if (component->getState(&state) == kResultOk) {
                 state.at = 0;
                 controller->setComponentState(&state);
             }
+            if (!e.controllerState.empty()) {
+                NSData *data = decodeState(e.controllerState);
+                MemoryStream control;
+                control.data.assign(static_cast<const char *>(data.bytes),
+                                    static_cast<const char *>(data.bytes) + data.length);
+                vstOK(controller->setState(&control), "VST3 界面状态恢复失败");
+            }
+            host.edited = [this](ParamID id, ParamValue value) {
+                edits[id] = value;
+                controller->setParamNormalized(id, value);
+            };
             SpeakerArrangement arrangement = ch == 1 ? SpeakerArr::kMono : SpeakerArr::kStereo;
             int ni = component->getBusCount(kAudio, kInput),
                 no = component->getBusCount(kAudio, kOutput);
@@ -708,6 +827,66 @@ class VSTProcessor final : public HostedProcessor {
     }
     int latency() const override {
         return int(processor->getLatencySamples());
+    }
+    void flushEditor() override {
+        if (edits.empty())
+            return;
+        std::vector<EffectParameter> pending;
+        for (auto &entry : edits) {
+            EffectParameter p;
+            p.id = entry.first;
+            p.minimum = controller->normalizedParamToPlain(p.id, 0);
+            p.maximum = controller->normalizedParamToPlain(p.id, 1);
+            p.curve.value = controller->normalizedParamToPlain(p.id, entry.second);
+            pending.push_back(p);
+        }
+        edits.clear();
+        float dummy[2]{};
+        process(dummy, dummy, 0, 0, pending);
+    }
+    void saveState(HostedEffect &e) override {
+        flushEditor();
+        MemoryStream state, control;
+        vstOK(component->getState(&state), "VST3 状态读取失败");
+        e.state = encodeState([NSData dataWithBytes:state.data.data() length:state.data.size()]);
+        if (controller->getState(&control) == kResultOk)
+            e.controllerState = encodeState([NSData dataWithBytes:control.data.data()
+                                                           length:control.data.size()]);
+    }
+    NSView *openEditor(NSWindow *window) override {
+        editorView = controller->createView(ViewType::kEditor);
+        if (!editorView || editorView->isPlatformTypeSupported(kPlatformTypeNSView) != kResultOk)
+            throw std::runtime_error("此 VST3 没有可用的 macOS 编辑界面；可使用轨道参数列表编辑。");
+        ViewRect rect;
+        vstOK(editorView->getSize(&rect), "VST3 界面尺寸读取失败");
+        if (rect.getWidth() < 1 || rect.getHeight() < 1 || rect.getWidth() > 8192 ||
+            rect.getHeight() > 8192)
+            throw std::runtime_error("VST3 界面尺寸无效。");
+        editorFrame.window = window;
+        [window setContentSize:NSMakeSize(rect.getWidth(), rect.getHeight())];
+        NSView *view =
+            [[NSView alloc] initWithFrame:NSMakeRect(0, 0, rect.getWidth(), rect.getHeight())];
+        window.contentView = view;
+        editorView->setFrame(&editorFrame);
+        vstOK(editorView->attached((__bridge void *)view, kPlatformTypeNSView),
+              "VST3 编辑界面打开失败");
+        editorAttached = true;
+        editorView->onSize(&rect);
+        editorView->onFocus(true);
+        return view;
+    }
+    void closeEditor() override {
+        if (editorView) {
+            if (editorAttached) {
+                editorView->onFocus(false);
+                editorView->removed();
+            }
+            editorView->setFrame(nullptr);
+            editorView->release();
+            editorView = nullptr;
+            editorAttached = false;
+        }
+        editorFrame.window = nil;
     }
     std::vector<EffectParameter> parameters() override {
         std::vector<EffectParameter> result;
@@ -807,6 +986,90 @@ std::vector<HostedEffect> inspectHostedEffects(const HostedEffect &e, double rat
     auto fx = e;
     auto p = createHostedProcessor(fx, rate, channels);
     fx.parameters = p->parameters();
+    p->saveState(fx);
     return {fx};
+}
+HostedEffect editHostedEffect(const HostedEffect &effect, double rate, int channels,
+                              double closeAfterSeconds, const std::string &screenshot) {
+    auto processor = createHostedProcessor(effect, rate, channels);
+    auto *native = dynamic_cast<NativeProcessor *>(processor.get());
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    [NSApp finishLaunching];
+    NSWindow *window =
+        [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 900, 550)
+                                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                      backing:NSBackingStoreBuffered
+                                        defer:NO];
+    window.releasedWhenClosed = NO;
+    window.title = [branchString(effect.name) stringByAppendingString:@" · 关闭窗口保留设置"];
+    NSMenu *mainMenu = [NSMenu new];
+    NSMenuItem *fileMenu = [NSMenuItem new];
+    fileMenu.submenu = [[NSMenu alloc] initWithTitle:@"效果器"];
+    NSMenuItem *closeItem = [[NSMenuItem alloc] initWithTitle:@"关闭并保留设置"
+                                                       action:@selector(performClose:)
+                                                keyEquivalent:@"w"];
+    closeItem.target = window;
+    [fileMenu.submenu addItem:closeItem];
+    [mainMenu addItem:fileMenu];
+    NSApp.mainMenu = mainMenu;
+    @try {
+        try {
+            NSView *view = native->openEditor(window);
+            if (!view)
+                throw std::runtime_error("效果器未提供编辑界面。");
+            window.contentView = view;
+            window.styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable;
+            window.titleVisibility = NSWindowTitleVisible;
+            window.titlebarAppearsTransparent = NO;
+            [window setContentSize:view.frame.size];
+            [window center];
+            [window makeKeyAndOrderFront:nil];
+            [NSApp activateIgnoringOtherApps:YES];
+            auto started = std::chrono::steady_clock::now();
+            while (window.visible) {
+                NSEvent *event =
+                    [NSApp nextEventMatchingMask:NSEventMaskAny
+                                       untilDate:[NSDate dateWithTimeIntervalSinceNow:.02]
+                                          inMode:NSDefaultRunLoopMode
+                                         dequeue:YES];
+                if (event)
+                    [NSApp sendEvent:event];
+                [NSApp updateWindows];
+                native->flushEditor();
+                if (closeAfterSeconds > 0 &&
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - started)
+                            .count() >= closeAfterSeconds) {
+                    if (!screenshot.empty()) {
+                        NSBitmapImageRep *rep =
+                            [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+                        [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
+                        [[rep representationUsingType:NSBitmapImageFileTypePNG
+                                           properties:@{}] writeToFile:branchString(screenshot)
+                                                            atomically:YES];
+                    }
+                    [window close];
+                }
+            }
+            HostedEffect result = effect;
+            processor->saveState(result);
+            result.parameters = processor->parameters();
+            // Vendor controls replace base values; explicitly drawn automation is retained.
+            for (auto &p : result.parameters)
+                for (const auto &old : effect.parameters)
+                    if (old.id == p.id)
+                        p.curve.points = old.curve.points;
+            native->closeEditor();
+            window.contentView = nil;
+            return result;
+        } catch (...) {
+            native->closeEditor();
+            window.contentView = nil;
+            [window close];
+            throw;
+        }
+    } @catch (NSException *e) {
+        [window close];
+        throw std::runtime_error(branchText(e.reason));
+    }
 }
 } // namespace sk

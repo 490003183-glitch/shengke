@@ -68,7 +68,9 @@ PluginJobResult pluginJob(NSDictionary *request, const std::vector<float> &input
         if (![task launchAndReturnError:&error])
             throw std::runtime_error("无法启动插件进程：" + branchText(error.localizedDescription));
         auto started = std::chrono::steady_clock::now();
-        double timeout = [request[@"operation"] isEqual:@"inspect"] ? 120 : 1800;
+        double timeout = [request[@"operation"] isEqual:@"inspect"] ? 120
+                         : [request[@"operation"] isEqual:@"edit"]  ? 86400
+                                                                    : 1800;
         while (task.running) {
             check();
             if (std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() >
@@ -96,13 +98,14 @@ PluginJobResult pluginJob(NSDictionary *request, const std::vector<float> &input
             throw std::runtime_error(result[@"error"] ? branchText(result[@"error"])
                                                       : "插件进程异常退出，当前音频已保留。");
         PluginJobResult output{result, {}};
-        if ([request[@"operation"] isEqual:@"render"]) {
+        if ([request[@"operation"] isEqual:@"render"] || [request[@"operation"] isEqual:@"stems"]) {
             auto path = [directory stringByAppendingPathComponent:@"output.f32"];
             NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:path
                                                                                    error:nil];
-            if ([attrs fileSize] != input.size() * 4)
+            size_t samples = input.size() * ([request[@"operation"] isEqual:@"stems"] ? 3 : 1);
+            if ([attrs fileSize] != samples * 4)
                 throw std::runtime_error("插件结果帧数不匹配。");
-            output.audio.resize(input.size());
+            output.audio.resize(samples);
             std::ifstream f(path.fileSystemRepresentation, std::ios::binary);
             f.read(reinterpret_cast<char *>(output.audio.data()), output.audio.size() * 4);
             if (!f)

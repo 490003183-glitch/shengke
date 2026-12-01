@@ -40,7 +40,14 @@ int main(int argc, const char **argv) {
                     for (auto &e : effects)
                         [list addObject:sk::effectJSON(e)];
                     writeJSON(@"result.json", @{@"effects" : list});
-                } else if ([request[@"operation"] isEqual:@"render"]) {
+                } else if ([request[@"operation"] isEqual:@"edit"]) {
+                    auto effect =
+                        sk::editHostedEffect(sk::effectFromJSON(request[@"effect"]), rate, channels,
+                                             [request[@"closeAfterSeconds"] doubleValue],
+                                             sk::branchText(request[@"screenshot"]));
+                    writeJSON(@"result.json", @{@"effect" : sk::effectJSON(effect)});
+                } else if ([request[@"operation"] isEqual:@"render"] ||
+                           [request[@"operation"] isEqual:@"stems"]) {
                     int64_t frames = [request[@"frames"] longLongValue];
                     if (frames < 1 || frames > int64_t(1024) * 1024 * 1024 / channels / 4)
                         throw std::runtime_error("分路片段过大或为空。");
@@ -55,15 +62,30 @@ int main(int argc, const char **argv) {
                         if (!std::isfinite(v))
                             throw std::runtime_error("分路输入无效。");
                     int percent = -1;
-                    auto mix = sk::renderBranches(
-                        source, rate, channels, sk::graphFromJSON(request[@"graph"]),
-                        sk::createHostedProcessor, [&](double p) {
-                            int current = int(p * 100);
-                            if (current != percent) {
-                                percent = current;
-                                writeJSON(@"progress.json", @{@"progress" : @(p)});
+                    bool stems = [request[@"operation"] isEqual:@"stems"];
+                    auto graph = sk::graphFromJSON(request[@"graph"]);
+                    std::vector<float> mix;
+                    for (int track = 0; track < (stems ? 3 : 1); ++track) {
+                        auto g = graph;
+                        if (stems)
+                            for (int i = 0; i < 3; ++i) {
+                                g.tracks[i].mute = i != track;
+                                g.tracks[i].solo = false;
+                                g.tracks[i].gain = {};
+                                g.tracks[i].faderDB = 0;
                             }
-                        });
+                        auto rendered = sk::renderBranches(
+                            source, rate, channels, g, sk::createHostedProcessor, [&](double p) {
+                                if (stems)
+                                    p = (track + p) / 3.;
+                                int current = int(p * 100);
+                                if (current != percent) {
+                                    percent = current;
+                                    writeJSON(@"progress.json", @{@"progress" : @(p)});
+                                }
+                            });
+                        mix.insert(mix.end(), rendered.begin(), rendered.end());
+                    }
                     std::ofstream output([[directory stringByAppendingPathComponent:@"output.f32"]
                                              fileSystemRepresentation],
                                          std::ios::binary);

@@ -1,4 +1,5 @@
 #include "BranchGraph.hpp"
+#include "BranchPreset.hpp"
 #include "PluginProcess.hpp"
 #include <algorithm>
 #include <cmath>
@@ -107,6 +108,46 @@ int main() {
                     .audio;
             };
             auto dry = render(live, input);
+            check(!au.state.empty(), "AU complete state captured");
+            auto stateOnly = au;
+            stateOnly.parameters.clear();
+            live.tracks[1].effects = {stateOnly};
+            check(render(live, input) == dry, "AU complete state reloads without parameter list");
+            live.tracks[1].effects = {au};
+            BranchStems stems;
+            auto stemsResult = pluginJob(
+                                   @{
+                                       @"operation" : @"stems",
+                                       @"rate" : @(rate),
+                                       @"channels" : @2,
+                                       @"frames" : @(n),
+                                       @"graph" : graphJSON(live)
+                                   },
+                                   input)
+                                   .audio;
+            for (int i = 0; i < 3; ++i)
+                stems[i].assign(stemsResult.begin() + i * input.size(),
+                                stemsResult.begin() + (i + 1) * input.size());
+            BranchMixer mixer;
+            mixer.configure(live, rate, true);
+            check(mixer.mix(stems, 2, 0, n) == dry, "aligned stems mix equals official render");
+            BranchStems constant;
+            for (auto &s : constant)
+                s.assign(4000, .25f);
+            BranchGraph controls;
+            mixer.configure(controls, rate, true);
+            mixer.mix(constant, 2, 0, 1);
+            controls.tracks[0].mute = true;
+            mixer.configure(controls, rate);
+            auto ramp = mixer.mix(constant, 2, 0, 1000);
+            double jump = 0;
+            for (int i = 2; i < 1000; ++i)
+                jump = std::max(jump, double(std::abs(ramp[i] - ramp[i - 2])));
+            check(ramp[0] > .24 && ramp.back() == 0 && jump < .001,
+                  "live mute uses smooth 10-ms ramp to exact silence");
+            check(branchGainPosition(0) == .5 && branchGainAtPosition(.5) == 0 &&
+                      branchGainAtPosition(0) == branchSilenceDB && branchGainAtPosition(1) == 18,
+                  "center-zero fader and envelope mapping");
             auto &parameters = live.tracks[1].effects[0].parameters;
             for (auto &p : parameters)
                 if (p.id == 6)
@@ -144,6 +185,20 @@ int main() {
                 vst = effectFromJSON([details.metadata[@"effects"] firstObject]);
                 check(!vst.parameters.empty(),
                       "real VST3 class discovery and parameter controller");
+                check(!vst.state.empty(), "real VST3 captures full component state");
+                auto edited = pluginJob(@{
+                    @"operation" : @"edit",
+                    @"effect" : effectJSON(vst),
+                    @"rate" : @(rate),
+                    @"channels" : @2,
+                    @"closeAfterSeconds" : @2,
+                    @"screenshot" : [[[NSFileManager defaultManager] currentDirectoryPath]
+                        stringByAppendingPathComponent:@"docs/local/fabfilter-editor-0.21.0.png"]
+                });
+                auto fromEditor = effectFromJSON(edited.metadata[@"effect"]);
+                check(!fromEditor.state.empty() && !fromEditor.parameters.empty(),
+                      "real FabFilter native editor opens and returns state on close");
+                vst = fromEditor;
                 live.tracks[1].effects = {vst};
                 auto baseline = render(live, input);
                 bool found = false;
@@ -159,6 +214,36 @@ int main() {
                     err = std::max(err, double(std::abs(flipped[f * 2] + baseline[f * 2])));
                 check(err < 1e-5 && energy(baseline, 1000, n - 1000) > .01,
                       "real VST3 processing and parameter automation affect audio");
+                auto changed = vst;
+                for (auto &p : changed.parameters)
+                    if (p.name == "Output Invert Phase")
+                        p.curve.value = 1;
+                auto stored = pluginJob(@{
+                    @"operation" : @"inspect",
+                    @"effect" : effectJSON(changed),
+                    @"rate" : @(rate),
+                    @"channels" : @2
+                });
+                changed = effectFromJSON([stored.metadata[@"effects"] firstObject]);
+                changed.parameters.clear();
+                live.tracks[1].effects = {changed};
+                auto restoredAudio = render(live, input);
+                err = 0;
+                for (size_t i = 2000; i < restoredAudio.size(); ++i)
+                    err = std::max(err, double(std::abs(restoredAudio[i] + baseline[i])));
+                check(err < 1e-5,
+                      "VST3 changed DSP state survives reload without host parameter values");
+                auto preset = branchPresetJSON(live, n, rate);
+                auto roundTrip = branchPresetFromJSON(
+                    [NSJSONSerialization
+                        JSONObjectWithData:[NSJSONSerialization dataWithJSONObject:preset
+                                                                           options:0
+                                                                             error:nil]
+                                   options:0
+                                     error:nil],
+                    n);
+                check(render(roundTrip, input) == restoredAudio,
+                      "saved branch preset recalls full FabFilter sound and track states");
             } else
                 std::cout << "SKIP local FabFilter VST3 unavailable; not a bundled dependency\n";
             live.tracks[1].effects = {au};

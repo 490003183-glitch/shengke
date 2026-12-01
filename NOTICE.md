@@ -42,6 +42,10 @@ Local encrypted-audio import uses a C++ adaptation of selected [Unlock Music mir
 
 Ogg Vorbis decoding uses [stb_vorbis](ThirdParty/stb/UPSTREAM.json), selecting alternative A, the [MIT license](ThirdParty/stb/LICENSE). Copyright and contributor notices remain in the unmodified vendored source. These components' licenses and the complete corresponding C++ source are included in the app. Upstream music test fixtures are not redistributed.
 
+## libebur128 loudness measurement
+
+The playback loudness meter uses unmodified libebur128 1.2.6, commit `67b33abe1558160ed76ada1322329b0e9e058b02`, copyright Jan Kokemüller, under the [MIT license](ThirdParty/libebur128/COPYING). Exact sources and checksums are in [UPSTREAM.json](ThirdParty/libebur128/UPSTREAM.json). The C++ wrapper displays momentary, short-term and gated integrated LUFS for the current playback, before monitor gain. It uses bounded histogram history, not the library's true-peak mode. Preserve the license and upstream source; both are included in the application bundle.
+
 ## Reference software
 
 This is an independent audio editor inspired by single-file waveform editing workflows. It is not affiliated with or endorsed by Felt Tip. Sound Studio is referenced only to identify the product used for workflow research.

@@ -4,8 +4,9 @@ cd "$(dirname "$0")/.."
 ./scripts/build-import-worker.sh
 ./scripts/build-plugin-worker.sh
 source ./scripts/qm-sources.sh
+xcrun clang -std=c99 -O2 -mmacosx-version-min=14.0 -c ThirdParty/libebur128/ebur128.c -o .cpp-build/ebur128.o
 xcrun clang++ -std=c++17 -O2 -fobjc-arc -mmacosx-version-min=14.0 \
-  Cpp/Core.cpp Cpp/EncryptedAudio.cpp Cpp/VorbisAudio.cpp Cpp/ImportProcess.cpp Cpp/AudioFile.cpp Cpp/AudioDevices.cpp Cpp/PitchShift.cpp Cpp/PeakProtection.cpp Cpp/KeyAnalysis.cpp Cpp/BranchGraph.cpp Cpp/PluginProcess.mm "${QM_SOURCES[@]}" .cpp-build/kiss_fft.o .cpp-build/kiss_fftr.o Cpp/App.mm \
+  Cpp/Core.cpp Cpp/EncryptedAudio.cpp Cpp/VorbisAudio.cpp Cpp/ImportProcess.cpp Cpp/AudioFile.cpp Cpp/AudioDevices.cpp Cpp/PitchShift.cpp Cpp/PeakProtection.cpp Cpp/KeyAnalysis.cpp Cpp/BranchGraph.cpp Cpp/PluginProcess.mm "${QM_SOURCES[@]}" .cpp-build/kiss_fft.o .cpp-build/kiss_fftr.o .cpp-build/ebur128.o Cpp/App.mm \
   -IThirdParty/qm-dsp -IThirdParty/qm-dsp/ext/kissfft -IThirdParty/qm-dsp/ext/kissfft/tools -Dkiss_fft_scalar=double \
   -DSIGNALSMITH_USE_ACCELERATE -IThirdParty/signalsmith -framework Accelerate \
   -IThirdParty/lame/install/include -LThirdParty/lame/install/lib -lmp3lame \
@@ -23,7 +24,7 @@ mv -f "$APP/Contents/MacOS/.ShengkeCPP.new" "$APP/Contents/MacOS/ShengkeCPP"
 python3 - <<'PY'
 import plistlib,pathlib
 info=plistlib.loads(pathlib.Path('Resources/Info.plist').read_bytes())
-info.update(CFBundleExecutable='ShengkeCPP',CFBundleIdentifier='local.shengke.cpp',CFBundleName='声刻 C++',CFBundleDisplayName='声刻 C++',CFBundleShortVersionString='0.20.2',CFBundleVersion='29')
+info.update(CFBundleExecutable='ShengkeCPP',CFBundleIdentifier='local.shengke.cpp',CFBundleName='声刻 C++',CFBundleDisplayName='声刻 C++',CFBundleShortVersionString='0.23.0',CFBundleVersion='34')
 pathlib.Path('dist/声刻 C++.app/Contents/Info.plist').write_bytes(plistlib.dumps(info))
 PY
 cp LICENSE LICENSE-MIT NOTICE.md Resources/AppIcon.icns "$APP/Contents/Resources/"
@@ -42,6 +43,8 @@ cp ThirdParty/vst3/pluginterfaces/LICENSE.txt ThirdParty/vst3/UPSTREAM.json "$AP
 mkdir -p "$APP/Contents/Resources/ThirdParty/QM"
 cp ThirdParty/qm-dsp/COPYING ThirdParty/qm-dsp/UPSTREAM.json ThirdParty/qm-dsp/INTEGRATION.md "$APP/Contents/Resources/ThirdParty/QM/"
 cp ThirdParty/qm-dsp/ext/kissfft/COPYING "$APP/Contents/Resources/ThirdParty/QM/LICENSE-KissFFT.txt"
+mkdir -p "$APP/Contents/Resources/ThirdParty/libebur128"
+cp ThirdParty/libebur128/COPYING ThirdParty/libebur128/UPSTREAM.json ThirdParty/libebur128/README.md "$APP/Contents/Resources/ThirdParty/libebur128/"
 for component in unlock-music stb; do
   mkdir -p "$APP/Contents/Resources/ThirdParty/$component"
   cp ThirdParty/"$component"/LICENSE* ThirdParty/"$component"/UPSTREAM.json "$APP/Contents/Resources/ThirdParty/$component/"
