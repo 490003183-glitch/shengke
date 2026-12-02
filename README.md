@@ -1,8 +1,8 @@
 # 声刻 · Shengke
 
-## Windows x64 · 0.23.0
+## Windows x64 · 0.23.1
 
-本分支提供 Windows 单文件音频编辑器，包含波形剪辑、Key 识别与修正、移调以及三轨 VST3 分路处理。[下载安装包和对应源码](https://github.com/490003183-glitch/shengke/releases/tag/windows-v0.23.0) · [Windows 使用说明](Windows/Windows说明.md)
+本分支提供 Windows 单文件音频编辑器，包含波形剪辑、Key 识别与修正、移调以及三轨 VST3 分路处理。[下载安装包和对应源码](https://github.com/490003183-glitch/shengke/releases/tag/windows-v0.23.1) · [Windows 使用说明](Windows/Windows说明.md)
 
 从源码构建时，在单独的工作目录中克隆 `windows-port` 分支，进入仓库后使用 PowerShell 7 依次运行以下脚本。工具链和构建产物会写入仓库的上一级目录。
 

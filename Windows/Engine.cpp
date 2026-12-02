@@ -499,6 +499,11 @@ Json command(const Json &j) {
                 createKeyRegion(result, key, range(j));
             else
                 confirmKeyRegion(result, id, key, range(j));
+        } else if (action == "split") {
+            auto frame = j.at("frame").get<Frame>();
+            auto selection = splitKeyRegion(result, id, frame);
+            editor.commit(std::move(result), selection, "分割 Key 块");
+            return state();
         } else if (action == "target")
             setKeyTarget(result, id, parseKeyTarget(j.at("target")));
         else if (action == "delete")

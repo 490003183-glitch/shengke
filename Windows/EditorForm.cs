@@ -17,6 +17,10 @@ namespace Shengke
 {
 partial class EditorForm : Form
 {
+    readonly System.ComponentModel.Container popupMenus = new System.ComponentModel.Container();
+    ContextMenuStrip waveActions, shortcutActions, markerActions;
+    string selectedShortcut;
+    int selectedMarker;
     D st, settings;
     string source = "", wrapper = "";
     int originalFormat = -1, bitrate = 192000, sourceBits;
@@ -192,6 +196,9 @@ partial class EditorForm : Form
             shuttingDown = true;
             clock.Stop();
             clock.Dispose();
+            foreach (ContextMenuStrip popup in popupMenus.Components)
+                if (popup.Visible) popup.Close();
+            popupMenus.Dispose();
             if (releaseBranch != null) releaseBranch();
             if (playing != null || player != null) Stop();
             if (tonePlayer != null) { var output=tonePlayer; tone=null; tonePlayer=null; output.Dispose(); }
@@ -447,18 +454,17 @@ partial class EditorForm : Form
             {
                 if (e.Button != MouseButtons.Right)
                     return;
-                var popup = new ContextMenuStrip();
-                Item(popup.Items, "移除快捷按钮",
-                     () =>
-                     {
-                         settings["quick"] =
-                             string.Join(",", settings.S("quick").Split(',').Where(x => x != name));
-                         Runtime.SaveSettings(settings);
-                         BuildToolbar();
-                     });
-                FormatMenu(popup);
-                popup.Closed += (o, v) => popup.Dispose();
-                popup.Show(Cursor.Position);
+                selectedShortcut = name;
+                if (shortcutActions == null) {
+                    shortcutActions = new ContextMenuStrip(popupMenus);
+                    Item(shortcutActions.Items, "移除快捷按钮", () => {
+                        settings["quick"] = string.Join(",",settings.S("quick").Split(',').Where(x => x != selectedShortcut));
+                        Runtime.SaveSettings(settings);
+                        BuildToolbar();
+                    });
+                    FormatMenu(shortcutActions);
+                }
+                shortcutActions.Show(tools, tools.PointToClient(Cursor.Position));
             };
         }
         var q = new ToolStripDropDownButton("＋");

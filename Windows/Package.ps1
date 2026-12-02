@@ -39,7 +39,7 @@ foreach($dir in 'app','media','licenses'){
 $wxs=@"
 <?xml version='1.0' encoding='utf-8'?>
 <Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
-<Product Id='{32898A66-58EA-40B3-9838-01D81F38C57A}' Name='声刻' Language='2052' Codepage='936' Version='0.23.0' Manufacturer='Shengke' UpgradeCode='{E15AC6AC-2D12-494D-B6BA-CB9343B529C1}'>
+<Product Id='{93E36892-882C-4DFE-844D-1D48A9C2EF02}' Name='声刻' Language='2052' Codepage='936' Version='0.23.1' Manufacturer='Shengke' UpgradeCode='{E15AC6AC-2D12-494D-B6BA-CB9343B529C1}'>
 <Package InstallerVersion='500' Compressed='yes' InstallScope='perUser' Platform='x64' SummaryCodepage='936'/>
 <MajorUpgrade DowngradeErrorMessage='已安装较新版本的声刻。'/><MediaTemplate EmbedCab='yes' CompressionLevel='high'/>
 <Property Id='INSTALLDIR' Secure='yes'><RegistrySearch Id='PreviousInstallDir' Type='raw' Root='HKCU' Key='Software\Shengke\Install' Name='Location' Win64='yes'/></Property>
@@ -53,17 +53,21 @@ $($parts['app'])
 <Directory Id='MediaDir' Name='media'>$($parts['media'])</Directory>
 <Directory Id='LicDir' Name='licenses'>$($parts['licenses'])</Directory>
 </Directory></Directory></Directory>
+<Directory Id='DesktopFolder'><Component Id='DesktopLauncher' Guid='{360EA4D2-BF98-472E-AA6E-42D0E934FE8A}' Win64='yes'>
+<Shortcut Id='DesktopShortcut' Name='声刻' Target='[INSTALLDIR]Shengke.exe' WorkingDirectory='INSTALLDIR' Icon='ShengkeIcon'/>
+<RegistryValue Root='HKCU' Key='Software\Shengke\Install' Name='DesktopShortcut' Type='integer' Value='1' KeyPath='yes'/>
+</Component></Directory>
 <Directory Id='ProgramMenuFolder'><Component Id='LaunchShortcut' Guid='{78DE6B14-F74F-4441-AE3D-1B8AFB29ECCB}' Win64='yes'>
 <Shortcut Id='StartMenuShortcut' Name='声刻' Target='[INSTALLDIR]Shengke.exe' WorkingDirectory='INSTALLDIR' Icon='ShengkeIcon'/>
 <RegistryValue Root='HKCU' Key='Software\Shengke\Install' Name='Location' Type='string' Value='[INSTALLDIR]' KeyPath='yes'/>
 <RegistryValue Root='HKCU' Key='Software\Classes\Applications\Shengke.exe\shell\open\command' Type='string' Value='&quot;[INSTALLDIR]Shengke.exe&quot; &quot;%1&quot;'/>
 </Component></Directory></Directory>
-<Feature Id='Editor' Title='声刻' Level='1'>$($group -join '')<ComponentRef Id='LaunchShortcut'/></Feature></Product></Wix>
+<Feature Id='Editor' Title='声刻' Level='1'>$($group -join '')<ComponentRef Id='LaunchShortcut'/><ComponentRef Id='DesktopLauncher'/></Feature></Product></Wix>
 "@
 [IO.File]::WriteAllText("$build/msi/setup.wxs",$wxs,[Text.UTF8Encoding]::new($false))
 $license=[IO.File]::ReadAllText("$root/LICENSE").Replace('\','\\').Replace('{','\{').Replace('}','\}').Replace([string][char]13,'').Replace([string][char]10,"\par "+[Environment]::NewLine)
 [IO.File]::WriteAllText("$build/msi/license.rtf","{\rtf1\ansi\deff0{\fonttbl{\f0 Courier New;}}\fs18 "+$license+"}",[Text.Encoding]::ASCII)
 & "$tools/wix/candle.exe" -nologo -arch x64 -out "$build/msi/setup.wixobj" "$build/msi/setup.wxs"
 if($LASTEXITCODE){throw 'WiX compilation failed'}
-& "$tools/wix/light.exe" -nologo -sval -ext WixUIExtension -ext WixUtilExtension -cultures:zh-CN -spdb -out "$pkg/Shengke-0.23.0-Windows-x64.msi" "$build/msi/setup.wixobj"
+& "$tools/wix/light.exe" -nologo -sval -ext WixUIExtension -ext WixUtilExtension -cultures:zh-CN -spdb -out "$pkg/Shengke-0.23.1-Windows-x64.msi" "$build/msi/setup.wixobj"
 if($LASTEXITCODE){throw 'MSI linking failed'}

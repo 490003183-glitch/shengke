@@ -78,6 +78,7 @@ struct KeyRegion {
     bool confirmed = false;
     uint64_t id = 0;
     std::optional<KeyTarget> target;
+    bool manualRange = false; // Keep a user's split across analysis without confirming a guessed key.
 };
 struct KeyMap {
     KeyParameters parameters;

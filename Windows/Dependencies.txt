@@ -1,4 +1,4 @@
-Shengke for Windows, x64 · 0.23.0
+Shengke for Windows, x64 · 0.23.1
 Upstream source 09f8f8ea3c1db9a4bc085c5666cafcc906f03471
 https://github.com/490003183-glitch/shengke
 

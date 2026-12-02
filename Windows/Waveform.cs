@@ -489,18 +489,20 @@ partial class EditorForm
     }
     void WaveMenu(Point p)
     {
-        var m = new ContextMenuStrip();
-        Item(m.Items, "试听选区", () => Play(false));
-        Item(m.Items, "剪切", () => Change("cut"));
-        Item(m.Items, "复制", () => Change("copy"));
-        Item(m.Items, "粘贴", () => Change("paste"));
-        Item(m.Items, "删除音频", () => Change("remove"));
-        Item(m.Items, "裁剪", () => Change("crop"));
-        Effects(m.Items);
-        Item(m.Items, "移调…", Transpose);
-        Item(m.Items, "分路…", Branches);
-        m.Closed += (s, e) => m.Dispose();
-        m.Show(wave, p);
+        if (waveActions == null) {
+            waveActions = new ContextMenuStrip(popupMenus);
+            Item(waveActions.Items, "试听选区", () => Play(false));
+            Item(waveActions.Items, "剪切", () => Change("cut"));
+            Item(waveActions.Items, "复制", () => Change("copy"));
+            Item(waveActions.Items, "粘贴", () => Change("paste"));
+            Item(waveActions.Items, "删除音频", () => Change("remove"));
+            Item(waveActions.Items, "裁剪", () => Change("crop"));
+            Effects(waveActions.Items);
+            Item(waveActions.Items, "移调…", Transpose);
+            Item(waveActions.Items, "分路…", Branches);
+            FormatMenu(waveActions);
+        }
+        waveActions.Show(wave, p);
     }
     FlowLayoutPanel Page(string name)
     {
@@ -841,19 +843,28 @@ partial class EditorForm
                                         Location = new Point(26,27), Size = new Size(158,19) };
                 var more = new StudioButton { Plain = true, Text = "⋯", AccessibleName = "标记菜单",
                                               Location = new Point(199,10), Size = new Size(30,28) };
-                var context = new ContextMenuStrip();
-                Item(context.Items, "重命名", () => {
-                    var text = Fields.Ask(this, "重命名标记", "名称", name);
-                    if (text != null) Change("marker", "index", index, "name", text);
-                });
-                Item(context.Items, "删除标记", () => Change("marker", "index", index));
-                FormatMenu(context);
-                card.ContextMenuStrip = context;
-                card.Disposed += (s,e) => context.Dispose();
+                card.Tag = index;
+                if (markerActions == null) {
+                    markerActions = new ContextMenuStrip(popupMenus);
+                    markerActions.Opening += (sender, args) => {
+                        Control owner = markerActions.SourceControl;
+                        while (owner != null && owner.Parent != markerCards) owner = owner.Parent;
+                        if (owner == null) { args.Cancel = true; return; }
+                        selectedMarker = (int)owner.Tag;
+                    };
+                    Item(markerActions.Items, "重命名", () => {
+                        int selected = selectedMarker;
+                        var text = Fields.Ask(this,"重命名标记","名称",st.Rows("markers")[selected].S("name"));
+                        if (text != null) Change("marker","index",selected,"name",text);
+                    });
+                    Item(markerActions.Items, "删除标记", () => Change("marker","index",selectedMarker));
+                    FormatMenu(markerActions);
+                }
+                card.ContextMenuStrip = markerActions;
                 jump.Click += (s,e) => Safe(() => SelectFrames(frame,frame));
                 stamp.Click += (s,e) => jump.PerformClick();
                 card.Click += (s,e) => jump.PerformClick();
-                more.Click += (s,e) => context.Show(more, new Point(0, more.Height));
+                more.Click += (s,e) => markerActions.Show(more, new Point(0, more.Height));
                 card.Controls.AddRange(new Control[] { jump, stamp, more });
                 markerCards.Controls.Add(card);
             }

@@ -136,9 +136,32 @@ static class Verify
             st = (D)Native.Call("analyse", "window", 1, "minimum", .5);
             Assert(st.Rows("keys").Length > 0, "QM analysis");
             var k = st.Rows("keys")[0];
+            long splitAt=(k.L("a")+k.L("b"))/2;
+            var automatic=(D)Native.Call("key","action","split","id",k.L("id"),"frame",splitAt);
+            var second=automatic.Rows("keys").Single(x=>x.L("a")==splitAt);
+            Assert(!k.B("confirmed") && !second.B("confirmed") && second.S("name")==k.S("name") &&
+                second.N("confidence")==k.N("confidence"),"splitting an automatic detection retains confidence without confirming its key");
+            var analysed=(D)Native.Call("analyse","window",1,"minimum",.5);
+            Assert(analysed.Rows("keys").Any(x=>x.L("id")==second.L("id") && x.L("a")==splitAt),"re-analysis preserves manual split");
+            var leftTarget=(D)Native.Call("key","action","target","id",k.L("id"),"target","+2");
+            Assert(leftTarget.Rows("keys").Single(x=>x.L("id")==second.L("id")).S("target")=="","changing the left target leaves the right target independent");
+            Native.Call("undo"); Native.Call("undo"); Native.Call("undo");
+            foreach(long edge in new[]{k.L("a"),k.L("b")}) {
+                bool rejected=false;
+                try { Native.Call("key","action","split","id",k.L("id"),"frame",edge); }
+                catch(InvalidOperationException) { rejected=true; }
+                Assert(rejected && State().Rows("keys").Length==st.Rows("keys").Length,"reject zero-length Key split at "+edge);
+            }
             Native.Call("key", "action", "confirm", "id", k.L("id"), "name", "C major", "a", k.L("a"), "b",
                         k.L("b"));
             Native.Call("key", "action", "target", "id", k.L("id"), "target", "+2");
+            var inherited=((D)Native.Call("key","action","split","id",k.L("id"),"frame",splitAt)).Rows("keys")
+                .Where(x=>x.L("id")==k.L("id") || x.L("a")==splitAt).ToArray();
+            Assert(inherited.Length==2 && inherited.All(x=>x.B("confirmed") && x.S("target")==inherited[0].S("target") && x.S("target")!=""),
+                "confirmed Key split inherits both original targets");
+            Native.Call("key","action","confirm","id",inherited[1].L("id"),"name","D minor","a",splitAt,"b",k.L("b"));
+            Assert(State().Rows("keys").Single(x=>x.L("id")==k.L("id")).S("name")=="C major","correcting the right Key leaves the left Key untouched");
+            Native.Call("undo"); Native.Call("undo");
             Native.Call("stream");
             Assert(Native.sk_stream(2000, 2048, new float[2048 * ch]) == 2048, "streamed pitch preview");
             using (var done = new ManualResetEvent(false))
@@ -213,6 +236,19 @@ static class Verify
             Invoke(form, "NewFile");
             Assert(State().L("frames") == 0, "GUI close file");
             form.Close();
+        }
+        using (var tmp = new Scratch()) {
+            string path = tmp.File("settings.json");
+            File.WriteAllText(path + ".bak", J.Json(J.Obj("volume",37,"fade",80,"target","1=D")));
+            File.WriteAllText(path, "{");
+            Assert(Runtime.LoadSettings(path).I("volume")==37, "truncated settings recover from the saved backup");
+            File.WriteAllText(path, J.Json(J.Obj("volume",9999,"fade",-5,"outMode",42,"quick",false,"target","1=F")));
+            var recovered=Runtime.LoadSettings(path);
+            Assert(recovered.I("volume")==37 && recovered.I("fade")==80 && recovered.I("outMode")==0 &&
+                recovered.S("target")=="1=F","invalid settings are isolated while valid preferences survive");
+            File.WriteAllText(path + ".bak", "null");
+            File.WriteAllText(path, "[]");
+            Assert(Runtime.LoadSettings(path).I("volume")==80,"unreadable settings and backup recover to startup defaults");
         }
         LiveChecks.Run(dir);
         ImportedFixtures.Run(dir);

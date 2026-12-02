@@ -148,6 +148,34 @@ static class Parity {
         if (!visited)
             throw new Exception("Window did not open " + title);
     }
+    [DllImport("user32.dll")]
+    static extern bool PostMessage(IntPtr w,int msg,IntPtr wp,IntPtr lp);
+    [DllImport("user32.dll")]
+    static extern bool EnumThreadWindows(uint tid, WindowVisitor visitor, IntPtr data);
+    [DllImport("kernel32.dll")]
+    static extern uint GetCurrentThreadId();
+    delegate bool WindowVisitor(IntPtr hwnd,IntPtr data);
+    static void CheckOutsideDismiss(EditorForm form, Action open, int count, string label) {
+        var outside = Field<Panel>(form,"header");
+        for (int n=0;n<count;++n) {
+            open();
+            Application.DoEvents();
+            ContextMenuStrip menu=null;
+            EnumThreadWindows(GetCurrentThreadId(),delegate(IntPtr hwnd,IntPtr data) {
+                var candidate=Control.FromHandle(hwnd) as ContextMenuStrip;
+                if(candidate==null || !candidate.Visible) return true;
+                menu=candidate;
+                return false;
+            },IntPtr.Zero);
+            if(menu==null) throw new Exception("Popup did not open: "+label);
+            IntPtr point=(IntPtr)((4<<16)|4);
+            PostMessage(outside.Handle,0x201,(IntPtr)1,point);
+            PostMessage(outside.Handle,0x202,IntPtr.Zero,point);
+            Application.DoEvents();
+            if(menu.Visible || menu.IsDisposed || form.IsDisposed) throw new Exception("Unsafe dismissal: "+label);
+        }
+        Check(true,label+" ("+count+" queued outside clicks)");
+    }
     static void Mouse(Control c, int message, int x, int y, int buttons = 0) {
         SendMessage(c.Handle, message, (IntPtr)buttons, (IntPtr)((y << 16) | (x & 0xffff)));
     }
@@ -164,7 +192,7 @@ static class Parity {
         SendMessage(c.Handle, 0x100, (IntPtr)Keys.Enter, IntPtr.Zero);
     }
     public static void Run(string dir, string vst) {
-        captureDir = Path.Combine(dir, "ui-0.23.0");
+        captureDir = Path.Combine(dir, "ui-0.23.1");
         Directory.CreateDirectory(captureDir);
         for (int round=0;round<3;++round) {
             using (var closing=new EditorForm(new string[0])) {
@@ -213,6 +241,10 @@ static class Parity {
                       transport.Height == 88 && foot.Height == 30, "Mac editor section geometry at " + size.Width);
                 Capture(f, "editor-" + size.Width);
             }
+            CheckOutsideDismiss(f, () => RightClick(wave,wave.Width*3/4,wave.Height-25),24,"waveform context menu survives repeated outside clicks");
+            var quickButton=quick.Items.OfType<ToolStripButton>().First();
+            Point quickPoint=new Point(quickButton.Bounds.Left+quickButton.Width/2,quickButton.Bounds.Top+10);
+            CheckOutsideDismiss(f,()=>RightClick(quick,quickPoint.X,quickPoint.Y),12,"toolbar context menu survives repeated outside clicks");
             var methods=BindingFlags.Instance | BindingFlags.NonPublic;
             int levelY=(int)typeof(EditorForm).GetMethod("EnvelopeY",methods).Invoke(f,new object[]{0.0,0});
             int ex=wave.Width*3/4;
@@ -247,6 +279,7 @@ static class Parity {
             Check(cards.Controls.Count == countBefore + 1, "marker page creates a card per position");
             var card = Button(cards, "标记 " + (countBefore + 1)).Parent;
             var menuButton = Desc(card).OfType<Button>().Single(c => c.AccessibleName == "标记菜单");
+            CheckOutsideDismiss(f,()=>menuButton.PerformClick(),8,"marker context menu survives outside clicks");
             menuButton.PerformClick();
             var markMenu = card.ContextMenuStrip;
             Check(markMenu.Visible, "marker card exposes rename and delete through its menu");
@@ -260,7 +293,9 @@ static class Parity {
             Check(State().L("a") == State().Rows("markers").Single(m => m.S("name") == "副歌入口").L("frame"),
                   "renamed marker returns cursor to its exact frame");
             Capture(f, "markers");
+            Desc(renamed.Parent).OfType<Button>().Single(c=>c.AccessibleName=="标记菜单").PerformClick();
             renamed.Parent.ContextMenuStrip.Items[1].PerformClick();
+            Application.DoEvents();
             Check(cards.Controls.Count == countBefore, "delete removes only the chosen marker card");
             side.SelectedIndex = 0;
             var pickAll = Button(side,"全选");
@@ -329,6 +364,25 @@ static class Parity {
             });
             Check(State().Rows("keys").Any(k => k.L("b") == 6L * rate && k.S("name") == "C major"),
                   "create numbered key through lane");
+            int splitX=pixel(2L*rate)+1;
+            long splitFrame=(long)typeof(EditorForm).GetMethod("FrameAt",methods).Invoke(f,new object[]{splitX,false});
+            long originalID=State().Rows("keys")[0].L("id");
+            Modal<Fields>(()=>RightClick(wave,splitX,12),"修正 Key 与设置目标",d=>{
+                VisibleControl(Button(d,"分割 Key 块"));
+                VisibleControl(Button(d,"删除识别区"));
+                CheckDialog(d,"key-split");
+                Button(d,"分割 Key 块").PerformClick();
+            });
+            var parts=State().Rows("keys");
+            Check(parts.Length==2 && parts[0].L("id")==originalID && parts[1].L("id")!=originalID &&
+                parts[0].L("b")==splitFrame && parts[1].L("a")==splitFrame && parts[1].L("b")==6L*rate &&
+                State().L("a")==splitFrame && State().L("frames")==frames,"right-click splits at exact frame and selects right block");
+            var commands=Field<ToolStrip>(f,"editBar").Items.OfType<ToolStripButton>();
+            commands.Single(i=>i.Text=="撤销").PerformClick();
+            Check(State().Rows("keys").Length==1 && State().Rows("keys")[0].L("id")==originalID,"toolbar undo restores one original Key block");
+            commands.Single(i=>i.Text=="重做").PerformClick();
+            Check(State().Rows("keys")[1].L("id")==parts[1].L("id"),"toolbar redo preserves independent Key block identities");
+            commands.Single(i=>i.Text=="撤销").PerformClick();
             Modal<Fields>(newKey, "新建 Key 定义块", d => Button(d, "取消").PerformClick());
             Check(State().Rows("keys").Length == 1, "cancel key creation");
             Modal<Fields>(newKey, "新建 Key 定义块", d => f.Activate());
@@ -457,6 +511,7 @@ static class Parity {
             Check(groups.Length==3,"effect editor and automation selectors are fully visible on all three tracks");
             var track = groups[0];
             var graph = Desc(track).OfType<Canvas>().Single();
+            CheckOutsideDismiss(f,()=>RightClick(graph,graph.Width/3,graph.Height/2),12,"branch automation context menu survives outside clicks");
             var gain = Desc(track).OfType<NumericUpDown>().Single(x => x.AccessibleName == "轨道音量 dB");
             var pointEditor = branch.Controls.Find("BranchPointEditor", true).Single();
             var secondGraph = Desc(groups[1]).OfType<Canvas>().Single();

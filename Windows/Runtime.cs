@@ -276,16 +276,56 @@ static class Runtime
     }
     public static D Settings()
     {
-        var d = DefaultSettings();
-        string p = Path.Combine(Data, "设置.json");
-        if (File.Exists(p))
-            foreach (var v in (D)J.Parse(File.ReadAllText(p)))
-                d[v.Key] = v.Value;
-        return d;
+        return LoadSettings(Path.Combine(Data, "设置.json"));
     }
-    public static void SaveSettings(D d)
+    internal static D LoadSettings(string path)
     {
-        Write(Path.Combine(Data, "设置.json"), J.Json(d));
+        var settings = DefaultSettings();
+        ReadSettings(path + ".bak", settings);
+        ReadSettings(path, settings);
+        return settings;
+    }
+    static void ReadSettings(string path, D settings)
+    {
+        D stored;
+        try {
+            if (!File.Exists(path)) return;
+            stored = J.Parse(File.ReadAllText(path)) as D;
+        } catch (ArgumentException) { return; }
+          catch (InvalidOperationException) { return; }
+          catch (FormatException) { return; }
+          catch (OverflowException) { return; }
+          catch (IOException) { return; }
+          catch (UnauthorizedAccessException) { return; }
+        if (stored == null) return;
+        foreach (var entry in stored) {
+            string key = entry.Key;
+            if (key == "input" || key == "output" || key == "target" || key == "quick") {
+                if (entry.Value is string) settings[key] = entry.Value;
+                continue;
+            }
+            int maximum;
+            switch (key) {
+            case "volume": maximum = 100; break;
+            case "fade": maximum = 5000; break;
+            case "inMode": case "outMode": maximum = 2; break;
+            case "inL": case "inR": case "outL": case "outR": maximum = int.MaxValue; break;
+            default: settings[key] = entry.Value; continue;
+            }
+            decimal number;
+            var culture = System.Globalization.CultureInfo.InvariantCulture;
+            if (!decimal.TryParse(Convert.ToString(entry.Value,culture),System.Globalization.NumberStyles.Float,culture,out number))
+                continue;
+            if (number >= 0 && number <= maximum && (key == "fade" || decimal.Truncate(number) == number))
+                settings[key] = number;
+        }
+    }
+    public static void SaveSettings(D settings)
+    {
+        string path = Path.Combine(Data, "设置.json");
+        string json = J.Json(settings);
+        Write(path, json);
+        Write(path + ".bak", json);
     }
     public static void Write(string path, string body)
     {

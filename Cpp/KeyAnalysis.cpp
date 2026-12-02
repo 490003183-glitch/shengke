@@ -173,7 +173,7 @@ static void compact(KeyMap &map) {
         if (r.range.empty())
             continue;
         if (!out.empty() && !r.target && !out.back().target && !r.confirmed &&
-            !out.back().confirmed && r.key == out.back().key &&
+            !out.back().confirmed && !r.manualRange && !out.back().manualRange && r.key == out.back().key &&
             out.back().range.end == r.range.begin) {
             auto &prev = out.back();
             prev.confidence =
@@ -293,7 +293,7 @@ KeyMap analyseKeys(const Document &d, KeyParameters parameters,
 }
 KeyMap preserveConfirmed(KeyMap automatic, const KeyMap &current, Frame frames) {
     for (auto fixed : current.regions)
-        if (fixed.confirmed || fixed.target) {
+        if (fixed.confirmed || fixed.target || fixed.manualRange) {
             fixed.range.begin = std::clamp<Frame>(fixed.range.begin, 0, frames);
             fixed.range.end = std::clamp<Frame>(fixed.range.end, fixed.range.begin, frames);
             if (fixed.range.empty())
@@ -386,6 +386,26 @@ KeyMap cropKeyMap(const KeyMap &map, Range crop) {
     }
     return out;
 }
+static uint64_t uniqueKeyID(const Document &d) {
+    uint64_t id;
+    do {
+        id = nextKeyID++;
+    } while (std::any_of(d.keys.regions.begin(), d.keys.regions.end(),
+                         [id](const auto &r) { return r.id == id; }));
+    return id;
+}
+Range splitKeyRegion(Document &d, uint64_t id, Frame frame) {
+    auto &regions = d.keys.regions;
+    auto left = std::find_if(regions.begin(), regions.end(), [id](const auto &r) { return r.id == id; });
+    if (left == regions.end() || frame <= left->range.begin || frame >= left->range.end)
+        throw std::runtime_error("请在当前 Key 块内部选择分割位置。");
+    auto right = *left;
+    right.id = uniqueKeyID(d);
+    right.range.begin = frame;
+    left->range.end = frame;
+    left->manualRange = right.manualRange = true;
+    return regions.insert(left + 1, std::move(right))->range;
+}
 uint64_t createKeyRegion(Document &d, MusicalKey key, Range range) {
     d.check(range);
     if (range.empty() || !key.known())
@@ -393,11 +413,7 @@ uint64_t createKeyRegion(Document &d, MusicalKey key, Range range) {
     for (const auto &r : d.keys.regions)
         if (r.range.begin < range.end && r.range.end > range.begin)
             throw std::runtime_error("新建范围与已有 Key 块重叠，请调整起止时间。");
-    uint64_t id;
-    do {
-        id = nextKeyID++;
-    } while (std::any_of(d.keys.regions.begin(), d.keys.regions.end(),
-                         [id](const auto &r) { return r.id == id; }));
+    uint64_t id = uniqueKeyID(d);
     d.keys.regions.push_back({range, key, 1, true, id, {}});
     std::sort(d.keys.regions.begin(), d.keys.regions.end(),
               [](const auto &a, const auto &b) { return a.range.begin < b.range.begin; });

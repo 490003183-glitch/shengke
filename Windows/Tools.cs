@@ -38,7 +38,7 @@ partial class EditorForm
         var k = regions.FirstOrDefault(x => x.L("id") == focusedKey);
         int pending = regions.Count(x => x.S("target") != "");
         planStatus.Text = "待执行 " + pending + " 个区间 · 默认 " + settings.S("target") +
-                          Environment.NewLine + "右键 Key 块设置目标或删除识别区";
+                          Environment.NewLine + "右键 Key 块可分割、设置目标或删除识别区";
         correction.Enabled = keyStart.Enabled = keyEnd.Enabled = confirmRegion.Enabled = k != null;
         correction.Text = k == null ? "" : k.S("name");
         keyStart.Text = k == null ? "" : (k.L("a") / (double)Rate).ToString("F9");
@@ -402,7 +402,17 @@ partial class EditorForm
                                            RefreshState();
                                            f.Close();
                                        }));
-                f.Place(remove, 16, 14, 288, 29);
+                var splitKey = f.Action("分割 Key 块", () => Safe(() => {
+                    if (st.L("rev") != revision) { f.Close(); return; }
+                    Change("key","action","split","id",k.L("id"),"frame",at);
+                    focusedKey = KeyAt(at).L("id");
+                    RefreshState();
+                    f.Close();
+                }));
+                splitKey.Enabled = at > left && at < right;
+                tips.SetToolTip(splitKey, "在右键位置 " + PreciseTime(at) + " 分开，两段可独立设置");
+                f.Place(splitKey, 16, 14, 140, 29);
+                f.Place(remove, 164, 14, 140, 29);
                 name.TabIndex = 0;
             }
             keyPopover = f;

@@ -649,6 +649,19 @@ partial class EditorForm
                     long head = playing == null ? branchCursor : playing.Position;
                     e.Graphics.DrawLine(Pens.White, xAt(head), 0, xAt(head), plot.Height);
                 };
+                var nodeMenu = new ContextMenuStrip();
+                var deleteNode = Item(nodeMenu.Items, "删除自动化节点", removePoint);
+                Item(nodeMenu.Items, "清除当前参数的自动化", () => {
+                    curve()["value"] = CurveValue(curve(), branchCursor);
+                    CurvePoints(curve()).Clear();
+                    selectedPoint = null;
+                    curveChanged();
+                });
+                FormatMenu(nodeMenu);
+                f.Disposed += (sender, args) => {
+                    if (nodeMenu.Visible) nodeMenu.Close();
+                    nodeMenu.Dispose();
+                };
                 plot.MouseDown += (s, e) =>
                     Safe(() =>
                          {
@@ -663,17 +676,8 @@ partial class EditorForm
                              select(p);
                              if (e.Button == MouseButtons.Right)
                              {
-                                 var menu = new ContextMenuStrip();
-                                 if (p != null)
-                                     Item(menu.Items, "删除自动化节点", removePoint);
-                                 Item(menu.Items, "清除当前参数的自动化", () => {
-                                     curve() ["value"] = CurveValue(curve(), branchCursor);
-                                     CurvePoints(curve()).Clear();
-                                     selectedPoint = null;
-                                     curveChanged();
-                                 });
-                                 menu.Closed += (sender, args) => menu.Dispose();
-                                 menu.Show(plot, e.Location);
+                                 deleteNode.Enabled = p != null;
+                                 nodeMenu.Show(plot, e.Location);
                                  return;
                              }
                              if (e.Button != MouseButtons.Left)
