@@ -568,7 +568,7 @@ static void plain(NSButton *button, NSString *name) {
     self.statusLabel.frame = NSMakeRect(30, h - 24, w - 250, 20);
     self.formatStatus.frame = NSMakeRect(w - 212, h - 24, 194, 20);
     self.busyOverlay.frame = self.bounds;
-    BOOL branching = self.owner.branchWorkspace != nil;
+    BOOL branching = self.owner.branchWorkspace && !self.owner.branchApplying;
     for (NSView *view in @[ self.wave, self.tabs, self.inspectorScroll ])
         view.hidden = branching;
     for (NSView *view in self.toolButtons)
@@ -579,7 +579,9 @@ static void plain(NSButton *button, NSString *name) {
         for (int i = 0; i < 4; ++i)
             self.editButtons[i].hidden = YES;
         self.owner.branchWorkspace.frame = NSMakeRect(0, 74, w - 106, t - 74);
+        self.owner.branchMasterRack.frame = NSMakeRect(w - 106, 74, 106, 63);
     }
+    self.owner.branchResultBanner.frame=NSMakeRect(18,80,std::max(340.,w-36),52);
     [self.wave updateKnob];
 }
 - (void)drawRect:(NSRect)r {
@@ -691,7 +693,7 @@ static void plain(NSButton *button, NSString *name) {
                                    a.state.audio.channels == 2 ? @"立体声" : @"单声道"];
     BOOL enabled = [self.owner canEdit], has = a.state.audio.frames() > 0,
          selected = !a.state.selection.empty();
-    BOOL branchReady = self.owner.branchWorkspace && !self.owner.branchBusy;
+    BOOL branchReady = self.owner.branchWorkspace && !self.owner.branchBusy && !self.owner.branchApplying;
     for (NSButton *b in self.saveButtons) {
         b.enabled = (enabled || branchReady) && has && (b.tag == 16 || bool(self.owner->source));
         if (b.tag == 15) {

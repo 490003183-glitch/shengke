@@ -194,9 +194,9 @@
         }
         SKBranchTrack *a = (SKBranchTrack *)self.branchTracks[0];
         branchGraph.tracks[0].gain.points = {{0, 0}, {48000, -9}, {144000, 0}};
-        a.fader.doubleValue = branchGainPosition(-6);
+        a.fader.doubleValue = faderPosition(-6);
         [a controlChanged:a.fader];
-        check(branchGraph.tracks[0].faderDB == -6 &&
+        check(std::abs(branchGraph.tracks[0].faderDB + 6) < 1e-8 &&
                   branchGraph.tracks[0].gain.points[1].value == -9,
               "fader never writes or replaces compensation nodes");
         [self parallelAudition:nil];
@@ -217,7 +217,6 @@
         a.mute.state = NSControlStateValueOff;
         [a controlChanged:a.mute];
         [self stopParallel:nil];
-        branchMixer.configure(branchGraph, parallelSource.rate, true);
         auto preview = [self branchPlaybackSamples:parallelRange];
         auto reference = renderBranches(parallelSource.samples(parallelRange), parallelSource.rate,
                                         parallelSource.channels, branchGraph, {});

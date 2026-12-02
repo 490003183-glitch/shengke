@@ -1,6 +1,133 @@
 #include "KeyFixtures.hpp"
 
 @implementation SKApp (KeyDefinitionChecks)
+- (void)runKeySplitChecks {
+    auto check = [](bool ok, const char *label) {
+        if (!ok)
+            throw std::runtime_error(label);
+        std::cout << "PASS " << label << std::endl;
+    };
+    auto open = [&](Frame at, bool control = false) {
+        [self.root layoutSubtreeIfNeeded];
+        auto lane = self.root.keyLane;
+        NSPoint p = [lane convertPoint:NSMakePoint([self.root.wave xAt:at], 16) toView:nil];
+        auto event = [NSEvent mouseEventWithType:control ? NSEventTypeLeftMouseDown : NSEventTypeRightMouseDown
+                                        location:p modifierFlags:control ? NSEventModifierFlagControl : 0
+                                       timestamp:0 windowNumber:self.window.windowNumber context:nil
+                                     eventNumber:1 clickCount:1 pressure:1];
+        if (control)
+            [lane mouseDown:event];
+        else
+            [lane rightMouseDown:event];
+        for (NSView *v in self.keyTargetPopover.contentViewController.view.subviews)
+            if ([v isKindOfClass:NSButton.class] &&
+                ((NSButton *)v).action == @selector(splitSelectedKeyRegion:))
+                return (NSButton *)v;
+        return (NSButton *)nil;
+    };
+    try {
+        check(self.renderPath != nil, "isolated document and preferences");
+        self.muted = YES;
+        self.follow = NO;
+        [self stop];
+        auto song = keyFixture({0, false}, 48000, 2, 6);
+        Frame end = song.frames(), cut = end / 2;
+        song.keys.analysed = true;
+        song.keys.regions = {{{0, end}, {0, false}, .2, false, 100, KeyTarget{-1, 2}}};
+        editor.load(song);
+        [self showKeyAnalysis];
+        auto edge = open(0);
+        check(self.keyTargetPopover.shown && edge && !edge.enabled && !editor.canUndo(),
+              "existing endpoint cannot create an empty block");
+        [self.keyTargetPopover close];
+        editor.viewStart = cut / 2;
+        editor.viewLength = cut;
+        [self playFrom:cut / 2 range:{0, end} document:song preview:NO];
+        auto session = generation;
+        auto split = open(cut, true);
+        check(self.keyTargetPopover.shown && split.enabled && split.tag == cut,
+              "Control-click on zoomed and panned lane captures the mouse frame");
+        // The playback cursor and viewport need not remain where they were when the menu opened.
+        editor.viewStart += cut / 10;
+        [split performClick:nil];
+        const auto &regions = editor.state.audio.keys.regions;
+        check(regions.size() == 2 && regions[0].range.begin == 0 && regions[0].range.end == cut &&
+                  regions[1].range.begin == cut && regions[1].range.end == end &&
+                  regions[0].id == 100 && regions[1].id != 100 && regions[1].id == selectedKeyID &&
+                  editor.state.selection.begin == cut && editor.state.selection.end == end,
+              "split at captured frame selects independent right half");
+        check(self.playing && generation == session, "right-click and split keep the same playback session");
+        check(regions[1].key == regions[0].key && !regions[1].confirmed && !regions[0].confirmed &&
+                  regions[1].confidence == .2 && regions[1].target->semitones == 2 &&
+                  regions[0].target->semitones == 2 && pendingKeyPlan(editor.state.audio).size() == 1 &&
+                  editor.state.audio.pieces[0].asset == song.pieces[0].asset,
+              "split preserves confidence, samples and continuous inherited transposition");
+        auto rightID = regions[1].id;
+        [self command:@20];
+        check(editor.state.audio.keys.regions.size() == 1 && selectedKeyID == 100 && !editor.canUndo(),
+              "one undo restores original block and inspector");
+        [self command:@21];
+        check(editor.state.audio.keys.regions.size() == 2 && selectedKeyID == rightID,
+              "one redo restores the same two blocks and selected right half");
+        editor.fit();
+        [self playFrom:cut / 2 range:{0, end} document:editor.state.audio preview:NO];
+        auto again = open(cut + cut / 2);
+        check(again.enabled, "either resulting block can be split again");
+        [self.keyCurrentField.window makeFirstResponder:nil];
+        self.keyCurrentField.stringValue = @"1=F";
+        [self.keyCurrentConfirm performClick:nil];
+        session = generation;
+        [self command:@35];
+        self.keySemitoneField.stringValue = @"-3";
+        [self.keyTargetSet performClick:nil];
+        auto plan = pendingKeyPlan(editor.state.audio);
+        check(self.paused && !self.playing && generation != session &&
+                  pendingKeyPlan(playback).size() == 2,
+              "changing one target updates the audition while preserving pause");
+        check(plan.size() == 2 && plan[0].range.end == cut && plan[0].semitones == 2 &&
+                  plan[1].range.begin == cut && plan[1].semitones == -3 &&
+                  editor.state.audio.keys.regions[0].key.tonic == 0 &&
+                  editor.state.audio.keys.regions[1].key.tonic == 5,
+              "correcting and targeting the right block leaves the left settings untouched");
+        [self.root.keyExecute performClick:nil];
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:15];
+        while (self.busy && deadline.timeIntervalSinceNow > 0)
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+        check(!self.busy && pendingKeyPlan(editor.state.audio).empty() &&
+                  editor.state.audio.frames() == end && editor.state.audio.keys.regions.size() == 2 &&
+                  editor.state.audio.keys.regions[0].key.tonic == 2 &&
+                  editor.state.audio.keys.regions[1].key.tonic == 2 &&
+                  editor.state.audio.keys.regions[1].range.begin == cut,
+              "executing different shifts keeps both blocks even when resulting Keys match");
+        [self command:@20];
+        check(pendingKeyPlan(editor.state.audio).size() == 2 &&
+                  editor.state.audio.samples({0, end}) == song.samples({0, end}),
+              "undoing execution restores both staged settings and original samples");
+        auto noTarget = song;
+        noTarget.keys.regions.front().target.reset();
+        auto part = splitKeyRegion(noTarget, 100, cut);
+        splitKeyRegion(noTarget, part.id, cut + cut / 2);
+        auto fresh = song.keys;
+        fresh.regions = {{{0, end}, {9, true}, .6, false, 200}};
+        auto updated = preserveConfirmed(fresh, noTarget.keys, end);
+        check(updated.regions.size() == 3 && updated.regions[1].range.begin == cut &&
+                  updated.regions[2].range.begin == cut + cut / 2 &&
+                  std::all_of(updated.regions.begin(), updated.regions.end(), [](const auto &r) {
+                      return r.key == MusicalKey{9, true} && !r.confirmed && !r.target;
+                  }), "reanalysis keeps repeated manual cuts and updates unconfirmed pitches");
+        deleteKeyRegion(noTarget, part.id);
+        auto withGap = preserveConfirmed(fresh, noTarget.keys, end);
+        check(withGap.regions.size() == 2 && withGap.regions[0].range.end == cut &&
+                  withGap.regions[1].range.begin == cut + cut / 2 && withGap.excluded.size() == 1,
+              "deleting one split block keeps its exclusion on reanalysis");
+        std::cout << "KEY SPLIT CHECKS PASSED" << std::endl;
+        self.allowQuit = YES;
+        [NSApp terminate:nil];
+    } catch (const std::exception &e) {
+        std::cerr << "KEY SPLIT FAIL: " << e.what() << std::endl;
+        std::exit(1);
+    }
+}
 - (void)runKeyDefinitionChecks {
     int count = 0;
     auto check = [&](bool ok, const char *label) {

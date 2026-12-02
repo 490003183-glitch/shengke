@@ -3,11 +3,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 check_scope="${1:-}"
 case "$check_scope" in
-  loudness-controls|playback|live-volume|gain-controls|branch-controls|key-target-controls|key-definition|mode-feedback|branch-workspace|peak-protection|quick-tools|undo-shortcuts|wave-scale|key-streaming|key-feedback|import|notes|feedback|plugins|key-workflow|key-ui|all) ;;
-  *) printf 'Choose the related scope: peak-protection, quick-tools, undo-shortcuts, wave-scale, key-streaming, key-feedback, import, notes, feedback, plugins, key-workflow, key-ui, or explicitly all for the full suite.\n' >&2; exit 2 ;;
+  track-feedback|loudness-controls|playback|live-volume|gain-controls|branch-feedback|live-editor|branch-rack|branch-controls|key-split|key-target-controls|key-definition|mode-feedback|branch-workspace|peak-protection|quick-tools|undo-shortcuts|wave-scale|key-streaming|key-feedback|import|notes|feedback|plugins|key-workflow|key-ui|all) ;;
+  *) printf 'Choose the related scope: key-split, peak-protection, quick-tools, undo-shortcuts, wave-scale, key-streaming, key-feedback, import, notes, feedback, plugins, key-workflow, key-ui, or explicitly all for the full suite.\n' >&2; exit 2 ;;
 esac
 ./scripts/build-lame.sh
-if [[ "$check_scope" == gain-controls || "$check_scope" == branch-controls || "$check_scope" == mode-feedback || "$check_scope" == branch-workspace || "$check_scope" == all ]]; then ./scripts/build-plugin-worker.sh; fi
+if [[ "$check_scope" == branch-feedback || "$check_scope" == live-editor || "$check_scope" == plugins || "$check_scope" == branch-rack || "$check_scope" == gain-controls || "$check_scope" == branch-controls || "$check_scope" == mode-feedback || "$check_scope" == branch-workspace || "$check_scope" == all ]]; then ./scripts/build-plugin-worker.sh; fi
 if [[ "$check_scope" == import ]]; then
   if [[ $# -ne 2 || ! -d "$2" ]]; then printf 'Pass the fixture directory produced by check-import.sh.\n' >&2; exit 2; fi
   ./scripts/build-import-worker.sh
@@ -23,6 +23,34 @@ xcrun clang++ -std=c++17 -O2 -fobjc-arc -DSK_UI_CHECKS -mmacosx-version-min=14.0
   -framework UniformTypeIdentifiers -Wl,-rpath,"$PWD/ThirdParty/lame/install/lib" \
   -o .cpp-build/UIChecks
 case "$check_scope" in
+  track-feedback)
+    fixture="$(mktemp -d "$PWD/.cpp-build/track-feedback.XXXXXX")"
+    ffmpeg -v error -f lavfi -i color=s=32x32:r=2 -f lavfi -i sine=frequency=440:sample_rate=48000 \
+      -t 5 -ac 2 -c:v mpeg4 -c:a aac "$fixture/input.mp4"
+    .cpp-build/UIChecks --track-feedback-checks --render-preview "$fixture/ui.png" &
+    ui_pid=$!
+    for ((i=0; i<200; ++i)); do
+      [[ -e "$fixture/ready-to-save" ]] && break
+      kill -0 "$ui_pid" 2>/dev/null || break
+      sleep .1
+    done
+    if [[ -e "$fixture/ready-to-save" ]]; then
+      osascript -l JavaScript - "$ui_pid" <<'JS' || { kill "$ui_pid" 2>/dev/null || true; wait "$ui_pid" || true; exit 1; }
+function run(args) {
+  const process = Application('System Events').applicationProcesses.whose({unixId: Number(args[0])})()[0];
+  const sheet = process.windows()[0].sheets()[0];
+  for (const button of sheet.splitterGroups()[0].buttons()) {
+    if (['Save', '保存', '存储', '儲存'].includes(button.name()) && button.enabled()) {
+      button.click();
+      return;
+    }
+  }
+  throw Error('Could not find the Save button in the test sheet');
+}
+JS
+    fi
+    wait "$ui_pid"
+    ;;
   loudness-controls)
     loudness_dir="$(mktemp -d "$PWD/.cpp-build/loudness-controls.XXXXXX")"
     printf "Loudness artifacts: %s\n" "$loudness_dir"
@@ -42,10 +70,50 @@ case "$check_scope" in
     printf "Gain control artifacts: %s\n" "$gain_dir"
     .cpp-build/UIChecks --gain-controls-checks --render-preview "$gain_dir/ui-checked.png"
     ;;
+  branch-feedback)
+    fixture="$(mktemp -d "$PWD/.cpp-build/branch-feedback.XXXXXX")"
+    .cpp-build/UIChecks --branch-feedback-checks --render-preview "$fixture/ui.png"
+    ;;
+  live-editor)
+    fixture="$(mktemp -d "$PWD/.cpp-build/live-editor.XXXXXX")"
+    printf 'Live editor fixture: %s\n' "$fixture"
+    .cpp-build/UIChecks --live-editor-checks --render-preview "$fixture/ui.png" &
+    ui_pid=$!
+    for ((i=0; i<200; ++i)); do
+      [[ -s "$fixture/editor-pid" ]] && break
+      kill -0 "$ui_pid" 2>/dev/null || break
+      sleep .1
+    done
+    if [[ -s "$fixture/editor-pid" ]]; then
+      if osascript -l JavaScript scripts/check-clear-controls.js "$(cat "$fixture/editor-pid")"; then
+        touch "$fixture/gesture-done"
+      fi
+    fi
+    wait "$ui_pid"
+    ;;
+  branch-rack)
+    rack_dir="$(mktemp -d "$PWD/.cpp-build/branch-rack.XXXXXX")"
+    printf 'Branch rack checks: %s\n' "$rack_dir"
+    for mode in render quit-clean quit-discard quit-save quit-copy-cancel; do
+      fixture="$rack_dir/$mode"
+      mkdir -p "$fixture"
+      .cpp-build/UIChecks --branch-rack-checks "--$mode" --render-preview "$fixture/ui.png"
+      if [[ "$mode" != render ]]; then
+        IFS= read -r cache_prefix < "$fixture/cache-prefix.txt"
+        if compgen -G "${cache_prefix}*" > /dev/null; then exit 1; fi
+        cmp "$fixture/source.wav" "$fixture/expected.wav"
+        printf 'PASS %s with original source policy and no private plugin cache\n' "$mode"
+      fi
+    done
+    ;;
   branch-controls)
     branch_controls_dir="$(mktemp -d "$PWD/.cpp-build/branch-controls.XXXXXX")"
     printf "Branch control artifacts: %s\n" "$branch_controls_dir"
     .cpp-build/UIChecks --branch-controls-checks --render-preview "$branch_controls_dir/ui-checked.png"
+    ;;
+  key-split)
+    fixture="$(mktemp -d "$PWD/.cpp-build/key-split.XXXXXX")"
+    .cpp-build/UIChecks --key-split-checks --render-preview "$fixture/ui.png"
     ;;
   key-target-controls)
     key_target_dir="$(mktemp -d "$PWD/.cpp-build/key-target-controls.XXXXXX")"

@@ -1,5 +1,6 @@
 #include "BranchJSON.hpp"
 #include "PluginHost.hpp"
+#include "PreviewWorker.hpp"
 #import <AppKit/AppKit.h>
 #include <cmath>
 #include <fstream>
@@ -44,8 +45,11 @@ int main(int argc, const char **argv) {
                     auto effect =
                         sk::editHostedEffect(sk::effectFromJSON(request[@"effect"]), rate, channels,
                                              [request[@"closeAfterSeconds"] doubleValue],
-                                             sk::branchText(request[@"screenshot"]));
+                                             sk::branchText(request[@"screenshot"]), sk::branchText(request[@"editorDirectory"]),request[@"placement"]);
                     writeJSON(@"result.json", @{@"effect" : sk::effectJSON(effect)});
+                } else if ([request[@"operation"] isEqual:@"stream"]) {
+                    sk::streamPreview(request, rate, channels);
+                    writeJSON(@"result.json", @{});
                 } else if ([request[@"operation"] isEqual:@"render"] ||
                            [request[@"operation"] isEqual:@"stems"]) {
                     int64_t frames = [request[@"frames"] longLongValue];
@@ -61,19 +65,31 @@ int main(int argc, const char **argv) {
                     for (float v : source)
                         if (!std::isfinite(v))
                             throw std::runtime_error("分路输入无效。");
+                    sk::BranchStems trackInputs;
+                    for (int i=0; i<3; ++i) {
+                        NSString *file = [directory stringByAppendingPathComponent:[NSString stringWithFormat:@"track%d.f32",i]];
+                        if (![[NSFileManager defaultManager] fileExistsAtPath:file]) continue;
+                        std::ifstream in(file.fileSystemRepresentation, std::ios::binary);
+                        auto &v = trackInputs[i];
+                        v.resize(source.size());
+                        in.read(reinterpret_cast<char *>(v.data()), v.size()*sizeof(float));
+                        if (!in || in.peek() != EOF) throw std::runtime_error("固化轨音频不完整。");
+                    }
                     int percent = -1;
                     bool stems = [request[@"operation"] isEqual:@"stems"];
                     auto graph = sk::graphFromJSON(request[@"graph"]);
                     std::vector<float> mix;
                     for (int track = 0; track < (stems ? 3 : 1); ++track) {
                         auto g = graph;
-                        if (stems)
+                        if (stems) {
+                            g.master.clear();
                             for (int i = 0; i < 3; ++i) {
                                 g.tracks[i].mute = i != track;
                                 g.tracks[i].solo = false;
                                 g.tracks[i].gain = {};
                                 g.tracks[i].faderDB = 0;
                             }
+                        }
                         auto rendered = sk::renderBranches(
                             source, rate, channels, g, sk::createHostedProcessor, [&](double p) {
                                 if (stems)
@@ -83,8 +99,9 @@ int main(int argc, const char **argv) {
                                     percent = current;
                                     writeJSON(@"progress.json", @{@"progress" : @(p)});
                                 }
-                            });
-                        mix.insert(mix.end(), rendered.begin(), rendered.end());
+                            }, {}, &trackInputs);
+                        if (!stems) mix = std::move(rendered);
+                        else mix.insert(mix.end(), rendered.begin(), rendered.end());
                     }
                     std::ofstream output([[directory stringByAppendingPathComponent:@"output.f32"]
                                              fileSystemRepresentation],

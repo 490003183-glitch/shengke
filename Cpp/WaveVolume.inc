@@ -19,10 +19,10 @@
     double height = (self.bounds.size.height - 42) / self.owner->editor.state.audio.channels;
     *lane = std::clamp<NSInteger>(NSInteger((p.y - 34) / height), 0,
                                   self.owner->editor.state.audio.channels - 1);
-    for (size_t i = 0; i < c->points.size(); ++i)
-        if (hypot([self xAt:c->points[i].frame] - p.x,
-                  [self volumeY:c->points[i].value lane:*lane] - p.y) < 8)
-            return i;
+    auto hit = automationPointHit(*c, [self frameAt:p.x - 8], p, [&](const auto &point) {
+        return NSMakePoint([self xAt:point.frame], [self volumeY:point.value lane:*lane]);
+    });
+    if (hit >= 0) return hit;
     return std::abs([self volumeY:c->at([self frameAt:p.x]) lane:*lane] - p.y) < 6 ? -1 : -2;
 }
 - (void)drawVolume {

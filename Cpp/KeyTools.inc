@@ -83,7 +83,7 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
         if (point.x < left || point.x >= right)
             continue;
         return
-            [NSString stringWithFormat:@"%@\n%@ – %@\n%@；右键设置目标或删除识别区，拖动边界调整。",
+            [NSString stringWithFormat:@"%@\n%@ – %@\n%@；右键可分割、修正或设置目标，拖动边界调整。",
                                        ns(numberedKey(r.key)),
                                        ns(timeText(r.range.begin / app->editor.state.audio.rate)),
                                        ns(timeText(r.range.end / app->editor.state.audio.rate)),
@@ -338,7 +338,7 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
                                    editor.state.audio.keys.regions.end(),
                                    [](auto &r) { return bool(r.target); });
     self.keyPlanSummary.stringValue = [NSString
-        stringWithFormat:@"待执行 %zu 个区间 · %@\n右键 Key 块设置目标或删除识别区", pending,
+        stringWithFormat:@"待执行 %zu 个区间 · %@\n右键 Key 块可分割、修正或设置目标", pending,
                          defaultTargetDo >= 0 ? ns("默认 " + numberedKey({defaultTargetDo, false}))
                                               : @"尚无默认调号"];
     self.keyApply.enabled = !self.analysingKeys && can && editor.state.audio.frames();
@@ -367,15 +367,37 @@ static Document keyBoundaryPreview(const Document &source, Range range) {
     }
 }
 - (void)chooseKeyRegion:(uint64_t)identifier {
+    [self chooseKeyRegion:identifier keepingPlayback:NO];
+}
+- (void)chooseKeyRegion:(uint64_t)identifier keepingPlayback:(BOOL)keep {
     for (auto &r : editor.state.audio.keys.regions)
         if (r.id == identifier) {
             selectedKeyID = identifier;
-            [self select:r.range];
+            Range range = r.range;
+            if (keep && (self.playing || self.paused)) {
+                [self flushGain];
+                editor.select(range);
+                self.keyboardSelection = NO;
+                [self refresh];
+            } else {
+                [self select:range];
+            }
             [self fillKeyRegionFields:identifier];
             [self updateKeyPanel];
             [self.window makeFirstResponder:self.root.keyLane];
             return;
         }
+}
+- (void)restoreKeySelectionAfterHistory {
+    if (self.window.firstResponder == self.root.keyLane) {
+        auto selection = editor.state.selection;
+        for (const auto &region : editor.state.audio.keys.regions)
+            if (region.range.begin == selection.begin && region.range.end == selection.end) {
+                selectedKeyID = region.id;
+                break;
+            }
+    }
+    [self fillKeyRegionFields:selectedKeyID];
 }
 - (void)confirmSelectedKey:(id)sender {
     if (![self canEdit])

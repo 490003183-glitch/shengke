@@ -124,8 +124,6 @@
         [self stop];
 
         [self showParallel]; [self.root layoutSubtreeIfNeeded];
-        branchStems = std::make_shared<BranchStems>();
-        for (auto &stem : *branchStems) stem = parallelSource.samples(parallelRange);
         [self playFrom:parallelRange.begin range:parallelRange document:parallelSource preview:YES pendingKeys:NO];
         pump(.65); token = generation;
         SKBranchTrack *row = (SKBranchTrack *)self.branchTracks[0];

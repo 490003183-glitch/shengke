@@ -75,8 +75,6 @@
         editor.load(audio);
         parallelSource = audio;
         parallelRange = {0, audio.frames()};
-        branchStems = std::make_shared<BranchStems>();
-        for (auto &stem : *branchStems) stem = audio.samples(parallelRange);
         branchGraph = BranchGraph();
         self.branchWorkspace = [NSView new];
         [self playFrom:0 range:parallelRange document:audio preview:YES pendingKeys:NO];
@@ -88,15 +86,13 @@
         branchAudio->configure(branchGraph);
         pump(.15);
         renderProbe("branch Mute/fader update is smooth and keeps supplying audio", .125f * std::pow(10., -6. / 20));
-        auto next = std::make_shared<BranchStems>(*branchStems);
-        for (auto &v : (*next)[1]) v *= .5f;
-        branchAudio->replace(next);
+        branchGraph.tracks[1].faderDB -= 20 * std::log10(2.);
+        branchAudio->configure(branchGraph);
         pump(.15);
-        renderProbe("replacement effect stems crossfade without stopping feed", .0625f * std::pow(10., -6. / 20));
+        renderProbe("second fader adjustment keeps supplying audio", .0625f * std::pow(10., -6. / 20));
         check(generation == token && self.playing, "branch changes preserve playback generation");
         [self stop];
         self.branchWorkspace = nil;
-        branchStems.reset();
 
         std::vector<float> tone(48000 * 2 * 8);
         for (size_t i = 0; i < tone.size() / 2; ++i)

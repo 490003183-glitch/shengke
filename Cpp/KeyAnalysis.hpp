@@ -20,6 +20,7 @@ KeyMap replaceKeyRange(const KeyMap &, Range removed, Frame inserted);
 KeyMap cropKeyMap(const KeyMap &, Range);
 void confirmKeyRegion(Document &, uint64_t id, MusicalKey, Range);
 uint64_t createKeyRegion(Document &, MusicalKey, Range);
+KeyRegion splitKeyRegion(Document &, uint64_t id, Frame at);
 bool moveSharedKeyBoundary(Document &, uint64_t leftID, Frame frame);
 Frame clampKeyBoundary(const Document &, uint64_t id, Frame frame, bool right);
 bool moveKeyBoundary(Document &, uint64_t id, Frame frame, bool right);

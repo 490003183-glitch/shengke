@@ -70,6 +70,18 @@ inline HostedEffect effectFromJSON(NSDictionary *d) {
     }
     return e;
 }
+inline NSDictionary *previewEffectJSON(const HostedEffect &fx) {
+    NSDictionary *settings = effectJSON(fx);
+    if (fx.editorLink.empty()) return settings;
+    NSMutableDictionary *live = [settings mutableCopy];
+    live[@"editorLink"] = branchString(fx.editorLink);
+    return live;
+}
+inline NSArray *effectListJSON(const std::vector<HostedEffect> &effects, bool activeOnly = false) {
+    NSMutableArray *list = [NSMutableArray array];
+    for (const auto &fx : effects) if (!activeOnly || !fx.bypass) [list addObject:activeOnly ? previewEffectJSON(fx) : effectJSON(fx)];
+    return [list copy];
+}
 inline NSDictionary *graphJSON(const BranchGraph &g) {
     NSMutableArray *tracks = [NSMutableArray array];
     for (auto &t : g.tracks) {
@@ -84,7 +96,7 @@ inline NSDictionary *graphJSON(const BranchGraph &g) {
             @"effects" : fx
         }];
     }
-    return @{@"version" : @4, @"tracks" : tracks};
+    return @{@"version" : @5, @"tracks" : tracks, @"master": effectListJSON(g.master)};
 }
 inline BranchGraph graphFromJSON(NSDictionary *d) {
     BranchGraph g;
@@ -100,6 +112,7 @@ inline BranchGraph graphFromJSON(NSDictionary *d) {
         for (NSDictionary *e in t[@"effects"])
             g.tracks[i].effects.push_back(effectFromJSON(e));
     }
+    for (NSDictionary *fx in d[@"master"]) g.master.push_back(effectFromJSON(fx));
     return g;
 }
 } // namespace sk

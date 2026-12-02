@@ -276,9 +276,10 @@ static bool keyDefinitionChanged(const std::string &text, MusicalKey previous) {
 - (void)showKeyTarget:(uint64_t)identifier at:(NSRect)rect {
     if (![self canEdit])
         return;
+    Frame clickedFrame = [self.root.wave frameAt:NSMinX(rect)];
     [self.keyCreatePopover close];
     [self.keyTargetPopover close];
-    [self chooseKeyRegion:identifier];
+    [self chooseKeyRegion:identifier keepingPlayback:YES];
     [self showKeyAnalysis];
     auto it =
         std::find_if(editor.state.audio.keys.regions.begin(), editor.state.audio.keys.regions.end(),
@@ -366,7 +367,17 @@ static bool keyDefinitionChanged(const std::string &text, MusicalKey previous) {
     help.maximumNumberOfLines = 2;
     help.cell.wraps = YES;
     [v addSubview:help];
-    SKActionButton *remove = [[SKActionButton alloc] initWithFrame:NSMakeRect(16, 14, 288, 29)];
+    SKActionButton *split = [[SKActionButton alloc] initWithFrame:NSMakeRect(16, 14, 140, 29)];
+    split.title = @"在此处分割 Key 块";
+    split.target = self;
+    split.action = @selector(splitSelectedKeyRegion:);
+    split.tag = clickedFrame;
+    split.enabled = it->range.begin < clickedFrame && clickedFrame < it->range.end;
+    split.toolTip = split.enabled
+        ? [NSString stringWithFormat:@"在 %@ 分割", preciseTime(clickedFrame, editor.state.audio.rate)]
+        : @"请在 Key 块内部右键。";
+    [v addSubview:split];
+    SKActionButton *remove = [[SKActionButton alloc] initWithFrame:NSMakeRect(164, 14, 140, 29)];
     remove.title = @"删除识别区";
     remove.target = self;
     remove.action = @selector(deleteSelectedKeyRegion:);
@@ -454,6 +465,26 @@ static bool keyDefinitionChanged(const std::string &text, MusicalKey previous) {
         }
     [self.keyTargetPopover close];
 }
+- (void)refreshPlayingKeyTargets {
+    if ((!self.playing && !self.paused) || !keyPlaybackMode ||
+        playback.revision != editor.state.audio.revision)
+        return;
+    const auto oldPlan = pendingKeyPlan(playback);
+    const auto newPlan = pendingKeyPlan(editor.state.audio);
+    if (std::equal(oldPlan.begin(), oldPlan.end(), newPlan.begin(), newPlan.end(),
+                   [](const PitchOperation &a, const PitchOperation &b) {
+                       return a.range.begin == b.range.begin && a.range.end == b.range.end &&
+                              a.semitones == b.semitones;
+                   }))
+        return;
+    bool paused = self.paused;
+    auto auditionOrigin = keyAuditionOrigin;
+    [self playFrom:self.playhead range:playRange document:editor.state.audio
+           preview:self.previewing pendingKeys:YES];
+    keyAuditionOrigin = auditionOrigin;
+    if (paused && self.playing)
+        [self command:@35];
+}
 - (void)correctPopoverKey:(id)sender {
     if (![self canEdit] || !self.keyTargetPopover.shown)
         return;
@@ -469,9 +500,10 @@ static bool keyDefinitionChanged(const std::string &text, MusicalKey previous) {
         it->key = key;
         it->confirmed = true;
         it->confidence = 1;
-        [self stop];
-        if (changed)
+        if (changed) {
             editor.commit(std::move(next), editor.state.selection, "修正当前 Key");
+            [self refreshPlayingKeyTargets];
+        }
         [self.keyCurrentField.window makeFirstResponder:nil];
         self.keyCurrentField.stringValue = ns(numberedKey(key));
         [self fillKeyRegionFields:targetKeyID];
@@ -503,8 +535,26 @@ static bool keyDefinitionChanged(const std::string &text, MusicalKey previous) {
             }
         }
         editor.commit(std::move(next), editor.state.selection, "设置移调目标");
+        [self refreshPlayingKeyTargets];
         [self.keyTargetPopover close];
         self.status = @"目标已设置 · 可继续右键其他区间，最后点击执行移调";
+        [self refresh];
+    } catch (const std::exception &e) {
+        self.keyTargetSummary.stringValue = ns(e.what());
+    }
+}
+- (void)splitSelectedKeyRegion:(NSButton *)sender {
+    if (![self canEdit] || !self.keyTargetPopover.shown ||
+        sender.superview != self.keyTargetPopover.contentViewController.view)
+        return;
+    try {
+        Document next = editor.state.audio;
+        auto right = splitKeyRegion(next, targetKeyID, sender.tag);
+        editor.commit(std::move(next), right.range, "分割 Key 块");
+        [self.keyTargetPopover close];
+        targetKeyID = 0;
+        [self chooseKeyRegion:right.id keepingPlayback:YES];
+        self.status = @"已分割 Key 块 · 已选中右段，可修正调号或设置移调目标";
         [self refresh];
     } catch (const std::exception &e) {
         self.keyTargetSummary.stringValue = ns(e.what());
@@ -517,6 +567,7 @@ static bool keyDefinitionChanged(const std::string &text, MusicalKey previous) {
         Document next = editor.state.audio;
         deleteKeyRegion(next, targetKeyID);
         editor.commit(std::move(next), editor.state.selection, "删除识别区");
+        [self refreshPlayingKeyTargets];
         selectedKeyID = targetKeyID = 0;
         [self.keyTargetPopover close];
         self.status = @"已删除识别区 · 原音频保留，此范围跳过移调 · 可撤销";

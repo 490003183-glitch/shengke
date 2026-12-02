@@ -11,6 +11,127 @@
 }
 @end
 @implementation SKApp (FeedbackChecks)
+- (void)runTrackFeedbackChecks {
+    auto check = [](bool pass, const char *name) {
+        if (!pass) throw std::runtime_error(name);
+        std::cout << "PASS " << name << std::endl;
+    };
+    auto wait = [](auto ready) {
+        NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:10];
+        while (!ready() && limit.timeIntervalSinceNow > 0)
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.015]];
+        if (!ready()) throw std::runtime_error("UI operation timed out");
+    };
+    auto mouse = [&](NSView *v, NSPoint p, NSEventType type, NSEventModifierFlags flags = 0) {
+        return [NSEvent mouseEventWithType:type location:[v convertPoint:p toView:nil]
+            modifierFlags:flags timestamp:0 windowNumber:self.window.windowNumber context:nil
+            eventNumber:1 clickCount:1 pressure:1];
+    };
+    auto key = [&](NSString *letter) {
+        NSEvent *e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+            timestamp:0 windowNumber:self.window.windowNumber context:nil characters:letter
+            charactersIgnoringModifiers:letter isARepeat:NO keyCode:[letter isEqual:@"g"] ? 5 : 4];
+        [NSApp sendEvent:e];
+    };
+    try {
+        NSString *dir = self.renderPath.stringByDeletingLastPathComponent;
+        NSURL *url = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"input.mp4"]];
+        NSData *original = [NSData dataWithContentsOfURL:url];
+        [self loadURL:url];
+        wait([&] { return !self.busy; });
+        check(source && editor.state.audio.channels == 2 && editor.state.audio.rate == 48000 &&
+              source->encoding.container == kAudioFileMPEG4Type, "open stereo audio from a video MP4");
+        Frame n = editor.state.audio.frames();
+        editor.select({0,n});
+        editor.apply(Effect::Gain, -6);
+        auto expected = editor.state.audio;
+        [self refresh];
+        [self.root.saveButtons[1] performClick:nil];
+        wait([&] { return self.window.attachedSheet && self.savePanel; });
+        [self.formatPicker.menu update];
+        for (NSMenuItem *item in self.formatPicker.itemArray)
+            check(item.enabled, str(item.title).c_str());
+        auto pick = [&](AudioFileTypeID type, int bits) {
+            auto it = std::find_if(formats.begin(), formats.end(), [&](const auto &enc) {
+                return enc.container == type && (!bits || enc.bits == bits);
+            });
+            check(it != formats.end(), "requested encoder is offered");
+            NSInteger index = it - formats.begin();
+            [self.formatPicker.menu performActionForItemAtIndex:index];
+            check(self.formatPicker.indexOfSelectedItem == index &&
+                  [self.savePanel.nameFieldStringValue.pathExtension isEqual:ns(it->extension())],
+                  "native popup action selects encoder and changes suffix");
+        };
+        pick(kAudioFileMP3Type, 0);
+        pick(kAudioFileWAVEType, 24);
+        // A remote macOS save panel requires the actual Save button to be pressed.
+        [NSData.data writeToFile:[dir stringByAppendingPathComponent:@"ready-to-save"] atomically:YES];
+        wait([&] { return !self.savePanel && !self.busy; });
+        auto path = std::filesystem::path(str(dir)) / "input-副本.wav";
+        auto back = readAudio(path);
+        auto enc = Encoding::inspect(path);
+        check(back.frames() == n && back.channels == 2 && back.rate == 48000 && enc.bits == 24 &&
+              std::abs(back.peak({0,n},0).high - expected.peak({0,n},0).high) < 1e-6 &&
+              [original isEqualToData:[NSData dataWithContentsOfURL:url]],
+              "saved WAV matches edited audio and original video bytes remain intact");
+        [self saveCopy];
+        [self.savePanel cancel:nil];
+        wait([&] { return !self.savePanel; });
+        check([self canEdit] && editor.state.audio.revision == expected.revision,
+              "cancel a second save and continue editing");
+
+        self.muted = YES;
+        editor.select({n/4, 3*n/4});
+        [self.window makeFirstResponder:self.root.wave];
+        [self playFrom:n/4 range:{0,n} document:expected preview:NO];
+        auto session = generation;
+        key(@"g"); key(@"g");
+        check(editor.viewLength == n/4. && editor.state.audio.revision == expected.revision &&
+              editor.state.selection.begin == n/4 && editor.state.selection.end == 3*n/4 &&
+              self.playing && generation == session, "G zooms with a selection and playback continues");
+        key(@"h"); key(@"h");
+        check(editor.viewLength == n && generation == session, "H zooms back to the full main track");
+        [self stop];
+        [self select:{0,0}];
+        [self.root layoutSubtreeIfNeeded];
+        SKWave *wave = self.root.wave;
+        NSPoint point = NSMakePoint([wave xAt:n/2], [wave volumeY:0 lane:1]);
+        [wave mouseMoved:mouse(wave, point, NSEventTypeMouseMoved)];
+        NSCursor *pencil = NSCursor.currentCursor;
+        check(pencil == automationPencilCursor(), "lower stereo automation line shows pencil");
+        [wave mouseDown:mouse(wave, point, NSEventTypeLeftMouseDown)];
+        [wave mouseUp:mouse(wave, point, NSEventTypeLeftMouseUp)];
+        wait([&] { return !self.volumeCommitPending; });
+        check(editor.state.volume.points.size() == 1, "single click on line adds a node");
+        [wave mouseMoved:mouse(wave, point, NSEventTypeMouseMoved, NSEventModifierFlagOption)];
+        check(NSCursor.currentCursor == automationEraserCursor(), "Option over the point shows eraser");
+        [wave mouseMoved:mouse(wave, NSMakePoint(point.x, point.y-25), NSEventTypeMouseMoved)];
+        check(NSCursor.currentCursor == NSCursor.IBeamCursor, "away from the line restores selection cursor");
+
+        [self showParallel];
+        [self.root layoutSubtreeIfNeeded];
+        SKBranchTrack *row = (SKBranchTrack *)self.branchTracks[0];
+        double length = branchViewLength;
+        key(@"g");
+        check(branchViewLength == length/2 && editor.viewLength == n, "G zooms only split-track timelines");
+        key(@"h");
+        check(branchViewLength == length, "H restores split-track timelines");
+        point = NSMakePoint([row.canvas xAt:n/2], [row.canvas yAt:0]);
+        [row.canvas mouseMoved:mouse(row.canvas, point, NSEventTypeMouseMoved)];
+        check(NSCursor.currentCursor == pencil, "split-track automation line uses the same pencil");
+        [row.gain selectText:nil];
+        key(@"g"); key(@"h");
+        check([row.gain.currentEditor.string isEqual:@"gh"] && branchViewLength == length,
+              "typing G and H in a field does not zoom");
+        [self cancelParallel:nil];
+        std::cout << "TRACK FEEDBACK CHECKS PASSED" << std::endl;
+        self.allowQuit = YES;
+        [NSApp terminate:nil];
+    } catch (const std::exception &e) {
+        std::cerr << "TRACK FEEDBACK FAIL: " << e.what() << std::endl;
+        std::exit(1);
+    }
+}
 - (void)runFeedbackChecks {
     int count = 0;
     auto check = [&](bool pass, const char *name) {
@@ -59,6 +180,7 @@
         check(!self.scanningPlugins &&
                   self.pluginsMenu.itemArray.firstObject.action == @selector(showPluginList:),
               "Plugins menu starts with searchable list entry");
+        NSArray *systemPlugins = self.installedPlugins;
         self.installedPlugins = @[
             @{
                 @"name" : @"Studio Compressor",
@@ -101,6 +223,71 @@
         check(!self.pluginPanel.visible && editor.state.audio.frames() == previousFrames,
               "close command on plugin panel closes only that panel");
         if ([NSProcessInfo.processInfo.arguments containsObject:@"--plugin-checks"]) {
+            NSButton *insert = [NSButton buttonWithTitle:@"插入" target:nil action:nil];
+            SKPluginBrowser *picker = [[SKPluginBrowser alloc] initWithOwner:self insertButton:insert];
+            picker.rows = @[
+                @{@"name":@"Supertone: Clear", @"format":@"AU", @"identifier":@"aufx/cler/Sptn"},
+                @{@"name":@"Clear", @"format":@"VST3", @"identifier":@"example.clear"},
+                @{@"name":@"Clear Keys", @"format":@"AU", @"identifier":@"aumu/test/Test"},
+                @{@"name":@"Clear", @"format":@"VST", @"identifier":@"legacy"}
+            ];
+            picker.search.stringValue = @"clear";
+            [picker filterPlugins:nil];
+            check(picker.visibleRows.count == 2 && [picker selectedPlugin] == picker.rows[0] && insert.enabled,
+                  "partial lowercase query finds AU and VST3 and excludes instruments and VST2");
+            [picker control:picker.search textView:[NSTextView new] doCommandBySelector:@selector(moveDown:)];
+            check([picker selectedPlugin] == picker.rows[1], "down arrow selects the other format");
+            picker.search.stringValue = @"VST3  CLE";
+            [picker filterPlugins:nil];
+            check(picker.visibleRows.count == 1 && [picker selectedPlugin] == picker.rows[1],
+                  "format and partial name resolve to the selected VST3 record");
+            picker.search.stringValue = @"unmatched-insert";
+            [picker filterPlugins:nil];
+            check(![picker selectedPlugin] && !insert.enabled, "no matches disables insert and clears selection");
+            self.installedPlugins = systemPlugins;
+            NSDictionary *actual = nil;
+            for (NSDictionary *p in systemPlugins)
+                if ([p[@"format"] isEqual:@"VST3"] && [[p[@"path"] lastPathComponent] isEqual:@"Clear.vst3"])
+                    actual = p;
+            if (!actual) {
+                for (NSDictionary *p in systemPlugins)
+                    if ([p[@"identifier"] isEqual:@"aufx/lmtr/appl"]) actual = p;
+            }
+            check(actual != nil, "discovered a real insertable effect for the UI path");
+            [self showParallel];
+            for (int bus : {1, 3}) {
+                NSButton *add = bus == 3 ? self.branchMasterAdd : ((SKBranchTrack *)self.branchTracks[bus]).add;
+                __block BOOL typed = NO;
+                NSTimer *choose = [NSTimer timerWithTimeInterval:.15 repeats:NO block:^(NSTimer *t) {
+                    SKPluginBrowser *pane = self.pluginInsertBrowser;
+                    NSTextView *input = (NSTextView *)pane.window.firstResponder;
+                    if (input && input == pane.search.currentEditor) {
+                        NSString *query = [actual[@"format"] isEqual:@"VST3"] ? @"clear" : @"lmtr";
+                        [input insertText:query replacementRange:NSMakeRange(NSNotFound, 0)];
+                        NSUInteger index = [pane.visibleRows indexOfObject:actual];
+                        if (index != NSNotFound) {
+                            [pane.table selectRowIndexes:[NSIndexSet indexSetWithIndex:index] byExtendingSelection:NO];
+                            typed = [pane selectedPlugin] == actual && pane.insertButton.enabled;
+                        }
+                    }
+                    if (!typed) [self.branchPopover close];
+                    else if (bus == 1) [input doCommandBySelector:@selector(insertNewline:)];
+                    else [pane.table sendAction:pane.table.doubleAction to:pane.table.target];
+                }];
+                [NSRunLoop.currentRunLoop addTimer:choose forMode:NSRunLoopCommonModes];
+                [add performClick:nil];
+                pump(.4);
+                check(typed, "typing in the focused insert dialog shows the real matching effect");
+                NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:20];
+                while (self.branchBusy && deadline.timeIntervalSinceNow > 0) pump(.02);
+                const auto &chain = branchGraph.inserts(bus);
+                check(!self.branchBusy && chain.size() == 1 && chain[0].format == str(actual[@"format"]) &&
+                      !chain[0].parameters.empty(), bus == 3 ? "double-click loads the selected effect on Master" :
+                                                                "Return loads the selected effect on track B");
+                std::cout << "Loaded " << chain[0].name << " (" << chain[0].format << "), parameters="
+                          << chain[0].parameters.size() << std::endl;
+            }
+            [self cancelParallel:nil];
             std::cout << "Plugin checks: " << count << ", failures: 0" << std::endl;
             std::exit(0);
         }

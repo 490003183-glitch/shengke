@@ -12,11 +12,14 @@ Cpp/Automation.hpp
 Cpp/AutomationCursor.inc
 Cpp/BranchChecks.mm
 Cpp/BranchControlChecks.inc
+Cpp/BranchEditorChecks.inc
+Cpp/BranchRackChecks.inc
 Cpp/BranchGraph.cpp
 Cpp/BranchGraph.hpp
 Cpp/BranchJSON.hpp
 Cpp/BranchPlayback.hpp
 Cpp/BranchPreset.hpp
+Cpp/BranchPreview.hpp
 Cpp/BranchUIChecks.inc
 Cpp/BranchWorkspace.inc
 Cpp/Checks.cpp
@@ -61,6 +64,7 @@ Cpp/PitchShift.cpp
 Cpp/PitchShift.hpp
 Cpp/PlaybackChecks.inc
 Cpp/PlaybackFeed.hpp
+Cpp/PluginEditorLink.hpp
 Cpp/PluginHost.hpp
 Cpp/PluginHost.mm
 Cpp/PluginProcess.hpp
@@ -68,6 +72,8 @@ Cpp/PluginProcess.mm
 Cpp/PluginWorker.mm
 Cpp/Plugins.inc
 Cpp/Presentation.inc
+Cpp/PreviewSocket.hpp
+Cpp/PreviewWorker.hpp
 Cpp/QuickTools.inc
 Cpp/ReferenceKeyboard.inc
 Cpp/ReferenceTone.hpp
@@ -212,6 +218,7 @@ scripts/build-lame.sh
 scripts/build-plugin-worker.sh
 scripts/check-branches.sh
 scripts/check-cpp-ui.sh
+scripts/check-clear-controls.js
 scripts/check-cpp.sh
 scripts/check-import.sh
 scripts/check-peak-protection.sh

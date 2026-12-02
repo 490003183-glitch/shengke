@@ -1,22 +1,50 @@
 #include "PluginProcess.hpp"
+#include <atomic>
 #include <cmath>
+#include <mutex>
+#include <condition_variable>
 #include <fstream>
 #include <signal.h>
+#include <sys/socket.h>
+#include <fcntl.h>
 #include <thread>
 
 namespace sk {
+// Quit waits only for this process's private plugin directories and workers.
+static std::mutex jobsMutex;
+static std::condition_variable jobsChanged;
+static int jobsInFlight = 0;
+static std::atomic<bool> shuttingDown{false};
+bool pluginJobsStopping() { return shuttingDown.load(); }
+void finishPluginJobs() {
+    std::unique_lock<std::mutex> lock(jobsMutex);
+    shuttingDown = true;
+    jobsChanged.wait(lock, [] { return jobsInFlight == 0; });
+}
+struct RunningJob {
+    RunningJob() {
+        std::lock_guard<std::mutex> lock(jobsMutex);
+        if (shuttingDown) throw std::runtime_error("声刻正在退出。");
+        ++jobsInFlight;
+    }
+    ~RunningJob() {
+        std::lock_guard<std::mutex> lock(jobsMutex);
+        --jobsInFlight; jobsChanged.notify_all();
+    }
+};
 PluginJobResult pluginJob(NSDictionary *request, const std::vector<float> &input,
                           const std::function<void(double)> &progress,
-                          const std::function<bool()> &cancelled) {
+                          const std::function<bool()> &cancelled, const std::function<void(int)> &stream, const BranchStems *trackInputs) {
+    RunningJob registered;
     @autoreleasepool {
         auto check = [&] {
-            if (cancelled && cancelled())
+            if (shuttingDown || (cancelled && cancelled()))
                 throw std::runtime_error("分路处理已取消。");
         };
         check();
-        NSString *directory = [NSTemporaryDirectory()
-            stringByAppendingPathComponent:[@"shengke-plugin-"
-                                               stringByAppendingString:NSUUID.UUID.UUIDString]];
+        NSString *jobName = [NSString stringWithFormat:@"shengke-plugin-%d-%@",
+                             NSProcessInfo.processInfo.processIdentifier, NSUUID.UUID.UUIDString];
+        NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:jobName];
         struct Cleanup {
             NSString *path;
             NSTask *task;
@@ -41,15 +69,23 @@ PluginJobResult pluginJob(NSDictionary *request, const std::vector<float> &input
                                 options:NSDataWritingAtomic
                                   error:&error])
             throw std::runtime_error("无法写入插件配置。");
-        if (!input.empty()) {
-            std::ofstream f(
-                [[directory stringByAppendingPathComponent:@"input.f32"] fileSystemRepresentation],
-                std::ios::binary);
-            f.write(reinterpret_cast<const char *>(input.data()), input.size() * 4);
-            f.close();
-            if (!f)
-                throw std::runtime_error("无法准备分路音频。");
-        }
+        auto writeSamples = [&](NSString *file, const std::vector<float> &samples) {
+            if (samples.empty()) return;
+            std::ofstream out([[directory stringByAppendingPathComponent:file] fileSystemRepresentation], std::ios::binary);
+            for (size_t i = 0; i < samples.size();) {
+                check();
+                size_t count = std::min<size_t>(262144, samples.size() - i);
+                out.write(reinterpret_cast<const char *>(samples.data()+i), count*sizeof(float));
+                if (!out) throw std::runtime_error("无法准备分路音频。");
+                i += count;
+            }
+            out.close();
+            if (!out) throw std::runtime_error("无法准备分路音频。");
+        };
+        writeSamples(@"input.f32", input);
+        if (trackInputs)
+            for (int i=0;i<3;++i)
+                writeSamples([NSString stringWithFormat:@"track%d.f32",i], (*trackInputs)[i]);
         check();
         NSString *worker = [NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent
             stringByAppendingPathComponent:@"ShengkePlugin"];
@@ -65,8 +101,35 @@ PluginJobResult pluginJob(NSDictionary *request, const std::vector<float> &input
         NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:log];
         task.standardOutput = task.standardError = handle;
         task.standardInput = [NSFileHandle fileHandleWithNullDevice];
+        NSFileHandle *parentSocket = nil, *childSocket = nil;
+        if (stream) {
+            int pair[2];
+            if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair))
+                throw std::runtime_error("无法创建试听连接。");
+            for (int fd : pair) {
+                int on = 1;
+                setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+                fcntl(fd, F_SETFD, FD_CLOEXEC);
+            }
+            parentSocket = [[NSFileHandle alloc] initWithFileDescriptor:pair[0] closeOnDealloc:YES];
+            childSocket = [[NSFileHandle alloc] initWithFileDescriptor:pair[1] closeOnDealloc:YES];
+            task.standardInput = childSocket;
+        }
         if (![task launchAndReturnError:&error])
             throw std::runtime_error("无法启动插件进程：" + branchText(error.localizedDescription));
+        [childSocket closeFile];
+        if (stream) {
+            try {
+                stream(parentSocket.fileDescriptor);
+            } catch (const std::exception &) {
+                NSDictionary *failure = [NSJSONSerialization JSONObjectWithData:
+                    [NSData dataWithContentsOfFile:[directory stringByAppendingPathComponent:@"result.json"]] ?: [NSData data]
+                    options:0 error:nil];
+                if (failure[@"error"]) throw std::runtime_error(branchText(failure[@"error"]));
+                throw;
+            }
+            [parentSocket closeFile];
+        }
         auto started = std::chrono::steady_clock::now();
         double timeout = [request[@"operation"] isEqual:@"inspect"] ? 120
                          : [request[@"operation"] isEqual:@"edit"]  ? 86400

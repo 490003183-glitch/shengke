@@ -131,7 +131,7 @@
               "original output default and existing save actions retained");
         SKBranchTrack *a = (SKBranchTrack *)self.branchTracks[0],
                       *b = (SKBranchTrack *)self.branchTracks[1];
-        check(!a.add.enabled && b.add.enabled, "inserts available on B and C only");
+        check(a.add.enabled && b.add.enabled, "inserts available on original and effects tracks");
         a.gain.stringValue = @"18";
         [a controlChanged:a.gain];
         check(branchGraph.tracks[0].faderDB == 18, "track gain accepts +18 dB");

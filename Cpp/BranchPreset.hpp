@@ -6,10 +6,9 @@
 namespace sk {
 // Presets contain static mix settings only. Timeline automation belongs to the open audio.
 inline NSDictionary *branchPresetJSON(const BranchGraph &graph, int64_t, double) {
-    NSMutableArray *tracks = [NSMutableArray array];
-    for (const auto &t : graph.tracks) {
+    auto staticEffects = [](const std::vector<HostedEffect> &chain) -> NSArray * {
         NSMutableArray *effects = [NSMutableArray array];
-        for (auto e : t.effects) {
+        for (const auto &e : chain) {
             NSMutableDictionary *fx = [effectJSON(e) mutableCopy];
             NSMutableArray *params = [NSMutableArray array];
             for (NSDictionary *p in fx[@"parameters"]) {
@@ -21,17 +20,22 @@ inline NSDictionary *branchPresetJSON(const BranchGraph &graph, int64_t, double)
             fx[@"parameters"] = params;
             [effects addObject:fx];
         }
+        return effects;
+    };
+    NSMutableArray *tracks = [NSMutableArray array];
+    for (const auto &t : graph.tracks) {
         [tracks addObject:@{
             @"mute" : @(t.mute),
             @"solo" : @(t.solo),
+            @"muteBeforeSolo" : @(t.solo && t.muteBeforeSolo),
             @"faderDB" : @(t.faderDB),
-            @"effects" : effects
+            @"effects" : staticEffects(t.effects)
         }];
     }
     return @{
         @"format" : @"shengke.branch-preset",
-        @"version" : @2,
-        @"graph" : @{@"version" : @4, @"tracks" : tracks}
+        @"version" : @3,
+        @"graph" : @{@"version" : @5, @"tracks" : tracks, @"master": staticEffects(graph.master)}
     };
 }
 inline BranchGraph branchPresetFromJSON(id value, int64_t frames) {
@@ -41,31 +45,30 @@ inline BranchGraph branchPresetFromJSON(id value, int64_t frames) {
     NSDictionary *d = value;
     if (![d[@"format"] isEqual:@"shengke.branch-preset"] ||
         ![d[@"version"] isKindOfClass:NSNumber.class] ||
-        ([d[@"version"] intValue] != 1 && [d[@"version"] intValue] != 2) || frames < 1)
+        ([d[@"version"] intValue] < 1 || [d[@"version"] intValue] > 3) || frames < 1)
         invalid();
-    bool modern = [d[@"version"] intValue] == 2;
+    bool modern = [d[@"version"] intValue] >= 2;
+    bool hasMaster = [d[@"version"] intValue] == 3;
     int64_t oldFrames = modern ? 1 : [d[@"frames"] longLongValue];
     if (oldFrames < 1 || oldFrames > INT64_C(1000000000000))
         invalid();
     NSDictionary *graph = d[@"graph"];
     if (![graph isKindOfClass:NSDictionary.class] ||
         ![graph[@"version"] isKindOfClass:NSNumber.class] ||
-        ([graph[@"version"] intValue] < 2 || [graph[@"version"] intValue] > 4))
+        ([graph[@"version"] intValue] < 2 || [graph[@"version"] intValue] > (hasMaster ? 5 : 4)))
         invalid();
-    // Expand static v2 values into the internal worker graph, without adding time nodes.
+    NSArray *tracks = graph[@"tracks"];
+    if (![tracks isKindOfClass:NSArray.class] || tracks.count != 3)
+        invalid();
+    if (!hasMaster && graph[@"master"] &&
+        (![graph[@"master"] isKindOfClass:NSArray.class] || [graph[@"master"] count]))
+        invalid();
+    // The worker uses automation curves; presets carry only their static values.
     if (modern) {
-        if (![graph[@"tracks"] isKindOfClass:NSArray.class])
-            invalid();
-        NSMutableDictionary *expanded = [graph mutableCopy];
-        NSMutableArray *rows = [NSMutableArray array];
-        for (id raw in graph[@"tracks"]) {
-            if (![raw isKindOfClass:NSDictionary.class] ||
-                ![raw[@"effects"] isKindOfClass:NSArray.class] || raw[@"gain"])
-                invalid();
-            NSMutableDictionary *row = [raw mutableCopy];
-            row[@"gain"] = @{@"value" : @0, @"points" : @[]};
+        auto expandEffects = [&](id rawEffects) -> NSArray * {
+            if (![rawEffects isKindOfClass:NSArray.class] || [rawEffects count] > 64) invalid();
             NSMutableArray *effects = [NSMutableArray array];
-            for (id rawEffect in raw[@"effects"]) {
+            for (id rawEffect in rawEffects) {
                 if (![rawEffect isKindOfClass:NSDictionary.class] ||
                     ![rawEffect[@"parameters"] isKindOfClass:NSArray.class])
                     invalid();
@@ -82,15 +85,22 @@ inline BranchGraph branchPresetFromJSON(id value, int64_t frames) {
                 fx[@"parameters"] = params;
                 [effects addObject:fx];
             }
-            row[@"effects"] = effects;
+            return effects;
+        };
+        NSMutableDictionary *expanded = [graph mutableCopy];
+        NSMutableArray *rows = [NSMutableArray array];
+        for (id raw in tracks) {
+            if (![raw isKindOfClass:NSDictionary.class] || raw[@"gain"]) invalid();
+            NSMutableDictionary *row = [raw mutableCopy];
+            row[@"gain"] = @{@"value" : @0, @"points" : @[]};
+            row[@"effects"] = expandEffects(raw[@"effects"]);
             [rows addObject:row];
         }
         expanded[@"tracks"] = rows;
+        expanded[@"master"] = hasMaster ? expandEffects(graph[@"master"]) : @[];
         graph = expanded;
+        tracks = rows;
     }
-    NSArray *tracks = graph[@"tracks"];
-    if (![tracks isKindOfClass:NSArray.class] || tracks.count != 3)
-        invalid();
     auto number = [&](id v) {
         if (![v isKindOfClass:NSNumber.class] || !std::isfinite([v doubleValue]))
             invalid();
@@ -115,22 +125,8 @@ inline BranchGraph branchPresetFromJSON(id value, int64_t frames) {
             previous = int64_t(f);
         }
     };
-    for (NSUInteger i = 0; i < 3; ++i) {
-        id track = tracks[i];
-        if (![track isKindOfClass:NSDictionary.class])
-            invalid();
-        number(track[@"mute"]);
-        number(track[@"solo"]);
-        curve(track[@"gain"], branchSilenceDB, 18);
-        if (modern || track[@"faderDB"]) {
-            double fader = number(track[@"faderDB"]);
-            if (fader < branchSilenceDB || fader > 18)
-                invalid();
-        }
-        id effects = track[@"effects"];
-        if (![effects isKindOfClass:NSArray.class] || [effects count] > 64 ||
-            (i == 0 && [effects count]))
-            invalid();
+    auto validateEffects = [&](id effects) {
+        if (![effects isKindOfClass:NSArray.class] || [effects count] > 64) invalid();
         for (id effect in effects) {
             if (![effect isKindOfClass:NSDictionary.class])
                 invalid();
@@ -162,11 +158,34 @@ inline BranchGraph branchPresetFromJSON(id value, int64_t frames) {
                 curve(p[@"curve"], lo, hi);
             }
         }
+    };
+    for (NSUInteger i = 0; i < tracks.count; ++i) {
+        id track = tracks[i];
+        if (![track isKindOfClass:NSDictionary.class])
+            invalid();
+        number(track[@"mute"]);
+        number(track[@"solo"]);
+        if (track[@"muteBeforeSolo"]) number(track[@"muteBeforeSolo"]);
+        curve(track[@"gain"], branchSilenceDB, 18);
+        if (modern || track[@"faderDB"]) {
+            double fader = number(track[@"faderDB"]);
+            if (fader < branchSilenceDB || fader > 18)
+                invalid();
+        }
+        validateEffects(track[@"effects"]);
+        if (!hasMaster && i == 0 && [track[@"effects"] count]) invalid();
     }
+    if (hasMaster) validateEffects(graph[@"master"]);
     auto result = graphFromJSON(graph);
-    for (auto &t : result.tracks) {
+    for (size_t i=0;i<result.tracks.size();++i) {
+        auto &t=result.tracks[i];
+        if (t.solo) {
+            t.muteBeforeSolo=t.mute || [tracks[i][@"muteBeforeSolo"] boolValue];
+            t.mute=false;
+        }
         if (!modern)
             t.faderDB = t.gain.value;
+        t.faderDB = std::min(t.faderDB, branchFaderMaxDB);
         t.gain = {};
         for (auto &e : t.effects)
             for (auto &p : e.parameters)

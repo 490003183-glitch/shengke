@@ -17,11 +17,11 @@ void BranchMixer::configure(const BranchGraph &g, double rate, bool immediate) {
     ramp = rampLength;
 }
 std::vector<float> BranchMixer::mix(const BranchStems &stems, int channels, int64_t offset,
-                                    int64_t frames, std::array<float, 3> *peaks) {
-    if (channels < 1 || channels > 2 || offset < 0 || frames < 0)
+                                    int64_t frames, std::array<float, 3> *peaks, int64_t stemOrigin) {
+    if (channels < 1 || channels > 2 || stemOrigin < 0 || offset < stemOrigin || frames < 0)
         throw std::runtime_error("分路混音范围无效。");
     for (const auto &s : stems)
-        if (uint64_t(offset + frames) * channels > s.size())
+        if (uint64_t(offset - stemOrigin + frames) * channels > s.size())
             throw std::runtime_error("分路试听数据不完整。");
     if (peaks)
         peaks->fill(0);
@@ -36,7 +36,7 @@ std::vector<float> BranchMixer::mix(const BranchStems &stems, int channels, int6
             else
                 gains[t] += (target - gains[t]) / ramp;
             for (int c = 0; c < channels; ++c) {
-                float v = float(stems[t][(offset + f) * channels + c] * gains[t]);
+                float v = float(stems[t][(offset - stemOrigin + f) * channels + c] * gains[t]);
                 result[f * channels + c] += v;
                 if (peaks)
                     (*peaks)[t] = std::max((*peaks)[t], std::abs(v));
@@ -55,7 +55,7 @@ bool branchAudible(const BranchGraph &g, int i) {
 std::vector<float> renderBranches(const std::vector<float> &source, double rate, int channels,
                                   const BranchGraph &g, const ProcessorFactory &factory,
                                   const std::function<void(double)> &progress,
-                                  const std::function<bool()> &cancelled) {
+                                  const std::function<bool()> &cancelled, const BranchStems *trackInputs) {
     if (!std::isfinite(rate) || rate < 1000 || channels < 1 || channels > 2 ||
         source.size() % channels)
         throw std::runtime_error("分路音频格式无效。");
@@ -64,17 +64,9 @@ std::vector<float> renderBranches(const std::vector<float> &source, double rate,
         if (cancelled && cancelled())
             throw std::runtime_error("分路处理已取消。");
     };
-    std::vector<float> mix(source.size(), 0);
-    for (int t = 0; t < 3; ++t) {
-        check();
-        if (!branchAudible(g, t)) {
-            if (progress)
-                progress((t + 1) / 3.);
-            continue;
-        }
-        auto rendered = source;
-        const auto &effects = g.tracks[t].effects;
-        for (size_t e = 0; t && e < effects.size(); ++e) {
+    const int stages = g.master.empty() ? 3 : 4;
+    auto process = [&](std::vector<float> rendered, const std::vector<HostedEffect> &effects, int stage) {
+        for (size_t e = 0; e < effects.size(); ++e) {
             if (effects[e].bypass)
                 continue;
             auto plugin = factory(effects[e], rate, channels);
@@ -101,13 +93,23 @@ std::vector<float> renderBranches(const std::vector<float> &source, double rate,
                         if (at + n >= delay && at + n - delay < frames)
                             result[(at + n - delay) * channels + c] = v;
                     }
-                if (progress)
-                    progress((t + (e + double(at + count) / (frames + delay)) /
-                                      std::max<size_t>(1, effects.size())) /
-                             3.);
+                if (progress) progress((stage + (e + double(at + count) / (frames + delay)) / effects.size()) / stages);
             }
             rendered = std::move(result);
         }
+        return rendered;
+    };
+    std::vector<float> mix(source.size(), 0);
+    for (int t = 0; t < 3; ++t) {
+        check();
+        if (!branchAudible(g, t)) {
+            if (progress)
+                progress(double(t + 1) / stages);
+            continue;
+        }
+        const auto &trackSource = trackInputs && !(*trackInputs)[t].empty() ? (*trackInputs)[t] : source;
+        if (trackSource.size() != source.size()) throw std::runtime_error("固化轨长度不匹配。");
+        auto rendered = process(trackSource, g.tracks[t].effects, t);
         for (int64_t f = 0; f < frames; ++f) {
             if (f % 4096 == 0)
                 check();
@@ -121,9 +123,9 @@ std::vector<float> renderBranches(const std::vector<float> &source, double rate,
             }
         }
         if (progress)
-            progress((t + 1) / 3.);
+            progress(double(t + 1) / stages);
     }
     check();
-    return mix;
+    return process(std::move(mix), g.master, 3);
 }
 } // namespace sk

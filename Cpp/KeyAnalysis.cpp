@@ -8,6 +8,14 @@
 
 namespace sk {
 static std::atomic<uint64_t> nextKeyID{1};
+static uint64_t newKeyID(const KeyMap &map) {
+    uint64_t id;
+    do {
+        id = nextKeyID++;
+    } while (std::any_of(map.regions.begin(), map.regions.end(),
+                         [id](const auto &r) { return r.id == id; }));
+    return id;
+}
 static const char *majorNames[] = {"C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
 static const char *minorNames[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "Bb", "B"};
 static void identify(KeyMap &map) {
@@ -133,6 +141,7 @@ static void excludeRegions(KeyMap &map) {
         for (auto part : parts) {
             auto split = r;
             split.range = part;
+            split.manualSplitStart = r.manualSplitStart && part.begin == r.range.begin;
             if (!first)
                 split.id = 0;
             regions.push_back(split);
@@ -172,7 +181,7 @@ static void compact(KeyMap &map) {
     for (auto r : map.regions) {
         if (r.range.empty())
             continue;
-        if (!out.empty() && !r.target && !out.back().target && !r.confirmed &&
+        if (!out.empty() && !r.manualSplitStart && !r.target && !out.back().target && !r.confirmed &&
             !out.back().confirmed && r.key == out.back().key &&
             out.back().range.end == r.range.begin) {
             auto &prev = out.back();
@@ -291,6 +300,16 @@ KeyMap analyseKeys(const Document &d, KeyParameters parameters,
             r.confidence = std::min(r.confidence, .25);
     return result;
 }
+static KeyRegion splitAt(std::vector<KeyRegion> &regions, std::vector<KeyRegion>::iterator it,
+                         Frame at, uint64_t rightID) {
+    auto right = *it;
+    right.id = rightID;
+    right.range.begin = at;
+    right.manualSplitStart = true;
+    auto inserted = regions.insert(it + 1, right);
+    (inserted - 1)->range.end = at;
+    return right;
+}
 KeyMap preserveConfirmed(KeyMap automatic, const KeyMap &current, Frame frames) {
     for (auto fixed : current.regions)
         if (fixed.confirmed || fixed.target) {
@@ -312,6 +331,7 @@ KeyMap preserveConfirmed(KeyMap automatic, const KeyMap &current, Frame frames) 
                     if (a.range.end > fixed.range.end) {
                         auto r = a;
                         r.range.begin = fixed.range.end;
+                        r.manualSplitStart = false;
                         r.id = 0;
                         next.push_back(r);
                     }
@@ -324,6 +344,21 @@ KeyMap preserveConfirmed(KeyMap automatic, const KeyMap &current, Frame frames) 
         }
     automatic.excluded = current.excluded;
     excludeRegions(automatic);
+    // Replay the user's cuts on fresh detections. The pitches on either side may still change.
+    for (const auto &region : current.regions) {
+        if (!region.manualSplitStart)
+            continue;
+        Frame at = region.range.begin;
+        auto &regions = automatic.regions;
+        auto it = std::upper_bound(regions.begin(), regions.end(), at,
+                                   [](Frame f, const KeyRegion &r) { return f < r.range.end; });
+        if (it == regions.end() || at < it->range.begin)
+            continue;
+        if (it->range.begin == at)
+            it->manualSplitStart = true;
+        else
+            splitAt(regions, it, at, 0);
+    }
     compact(automatic);
     return automatic;
 }
@@ -356,6 +391,7 @@ KeyMap replaceKeyRange(const KeyMap &map, Range removed, Frame inserted) {
             if (r.range.end > removed.end) {
                 r.range.begin = removed.end + delta;
                 r.range.end += delta;
+                r.manualSplitStart = false;
                 r.id = 0;
                 out.regions.push_back(r);
             }
@@ -379,6 +415,8 @@ KeyMap cropKeyMap(const KeyMap &map, Range crop) {
             out.excluded.push_back(r);
     }
     for (auto r : map.regions) {
+        if (r.range.begin < crop.begin)
+            r.manualSplitStart = false;
         r.range = {std::max(r.range.begin, crop.begin) - crop.begin,
                    std::min(r.range.end, crop.end) - crop.begin};
         if (r.range.end > r.range.begin)
@@ -393,11 +431,7 @@ uint64_t createKeyRegion(Document &d, MusicalKey key, Range range) {
     for (const auto &r : d.keys.regions)
         if (r.range.begin < range.end && r.range.end > range.begin)
             throw std::runtime_error("新建范围与已有 Key 块重叠，请调整起止时间。");
-    uint64_t id;
-    do {
-        id = nextKeyID++;
-    } while (std::any_of(d.keys.regions.begin(), d.keys.regions.end(),
-                         [id](const auto &r) { return r.id == id; }));
+    uint64_t id = newKeyID(d.keys);
     d.keys.regions.push_back({range, key, 1, true, id, {}});
     std::sort(d.keys.regions.begin(), d.keys.regions.end(),
               [](const auto &a, const auto &b) { return a.range.begin < b.range.begin; });
@@ -410,6 +444,14 @@ uint64_t createKeyRegion(Document &d, MusicalKey key, Range range) {
     d.keys.analysed = true;
     return id;
 }
+KeyRegion splitKeyRegion(Document &d, uint64_t id, Frame at) {
+    auto &regions = d.keys.regions;
+    auto it = std::find_if(regions.begin(), regions.end(),
+                           [id](const auto &r) { return r.id == id; });
+    if (it == regions.end() || at <= it->range.begin || at >= it->range.end)
+        throw std::runtime_error("请在要分割的 Key 块内部右键。");
+    return splitAt(regions, it, at, newKeyID(d.keys));
+}
 void confirmKeyRegion(Document &d, uint64_t id, MusicalKey key, Range range) {
     d.check(range);
     if (range.empty() || !key.known())
@@ -419,7 +461,7 @@ void confirmKeyRegion(Document &d, uint64_t id, MusicalKey key, Range range) {
     if (it == d.keys.regions.end())
         throw std::runtime_error("该调性区间已变化，请重新选择。");
     KeyMap fixed;
-    fixed.regions.push_back({range, key, 1, true, it->id, it->target});
+    fixed.regions.push_back({range, key, 1, true, it->id, it->target, it->manualSplitStart});
     // Explicit numeric extension can also reclaim part of a previously deleted region.
     for (auto gap : d.keys.excluded) {
         auto remaining = subtractRanges(gap, {range});
@@ -538,9 +580,17 @@ std::vector<PitchOperation> allowedPitchPlan(const Document &d,
 }
 std::vector<PitchOperation> pendingKeyPlan(const Document &d) {
     std::vector<PitchOperation> plan;
-    for (auto &r : d.keys.regions)
-        if (r.target)
-            plan.push_back({r.range, targetShift(r.key, *r.target)});
+    for (const auto &r : d.keys.regions) {
+        if (!r.target)
+            continue;
+        double shift = targetShift(r.key, *r.target);
+        // Identical shifts across a manual split are a single continuous DSP operation.
+        if (r.manualSplitStart && !plan.empty() && plan.back().range.end == r.range.begin &&
+            plan.back().semitones == shift)
+            plan.back().range.end = r.range.end;
+        else
+            plan.push_back({r.range, shift});
+    }
     return allowedPitchPlan(d, plan);
 }
 std::vector<PitchOperation> normalizeKeyPlan(const Document &d, Range range, MusicalKey target) {
@@ -583,6 +633,7 @@ static KeyMap shiftedKeys(const KeyMap &source, const std::vector<PitchOperation
             }
             auto middle = r;
             middle.range = overlap;
+            middle.manualSplitStart = r.manualSplitStart && overlap.begin == r.range.begin;
             middle.id = 0;
             middle.target.reset();
             if (std::abs(op.semitones - std::round(op.semitones)) < 1e-8 && middle.key.known())
@@ -597,6 +648,7 @@ static KeyMap shiftedKeys(const KeyMap &source, const std::vector<PitchOperation
             next.push_back(middle);
             if (r.range.end > overlap.end) {
                 r.range.begin = overlap.end;
+                r.manualSplitStart = false;
                 r.id = 0;
                 next.push_back(r);
             }

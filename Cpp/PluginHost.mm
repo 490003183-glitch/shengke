@@ -1,5 +1,6 @@
 #include "PluginHost.hpp"
 #include "BranchJSON.hpp"
+#include "PluginEditorLink.hpp"
 #import <AppKit/AppKit.h>
 #import <AudioToolbox/AUCocoaUIView.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -40,6 +41,8 @@ class NativeProcessor : public HostedProcessor {
     virtual NSView *openEditor(NSWindow *) = 0;
     virtual void closeEditor() {}
     virtual void flushEditor() {}
+    virtual void setEditorValue(uint32_t id,double value) = 0;
+    virtual void readEditorValues(std::vector<EffectParameter> &) = 0;
 };
 void auOK(OSStatus s, const char *what) {
     if (s)
@@ -57,6 +60,7 @@ class AUProcessor final : public NativeProcessor {
     int channels;
     double rate;
     const float *current = nullptr;
+    bool firstProcess = true;
     static OSStatus pull(void *ctx, AudioUnitRenderActionFlags *, const AudioTimeStamp *, UInt32,
                          UInt32 n, AudioBufferList *list) {
         auto &self = *static_cast<AUProcessor *>(ctx);
@@ -243,14 +247,26 @@ class AUProcessor final : public NativeProcessor {
         }
         return result;
     }
+    void setEditorValue(uint32_t id,double value) override {
+        auOK(AudioUnitSetParameter(unit,id,kAudioUnitScope_Global,0,float(value),0),"AU 参数设置失败");
+    }
+    void parameterChanged(const EffectParameter &p) override { setEditorValue(p.id,p.curve.value); }
+    void readEditorValues(std::vector<EffectParameter> &params) override {
+        for (auto &p : params) {
+            AudioUnitParameterValue value;
+            if (AudioUnitGetParameter(unit,p.id,kAudioUnitScope_Global,0,&value)==noErr)
+                p.curve.value=value;
+        }
+    }
     void process(const float *input, float *output, int frames, int64_t position,
                  const std::vector<EffectParameter> &params) override {
         // Fixed 16-sample automation quantum also supports AUs that reject ramp events.
-        for (int offset = 0; offset < frames; offset += 16) {
-            int n = std::min(16, frames - offset);
+        int quantum = std::any_of(params.begin(), params.end(), [](const auto &p) { return !p.curve.points.empty(); }) ? 16 : 128;
+        for (int offset = 0; offset < frames; offset += quantum) {
+            int n = std::min(quantum, frames - offset);
             current = input + offset * channels;
             for (auto &p : params)
-                if (position + offset == 0 || !p.curve.points.empty()) {
+                if ((firstProcess && offset == 0) || !p.curve.points.empty()) {
                     double v = std::clamp(p.curve.at(position + offset), p.minimum, p.maximum);
                     if (p.discrete)
                         v = std::round(v);
@@ -262,7 +278,7 @@ class AUProcessor final : public NativeProcessor {
                 AudioBuffer buffers[2];
             } raw{};
             raw.count = channels;
-            float data[2][16]{};
+            float data[2][128]{};
             for (int c = 0; c < channels; ++c)
                 raw.buffers[c] = {1, UInt32(n * 4), data[c]};
             AudioTimeStamp ts{};
@@ -276,6 +292,7 @@ class AUProcessor final : public NativeProcessor {
                 for (int c = 0; c < channels; ++c)
                     output[(offset + f) * channels + c] = data[c][f];
         }
+        firstProcess = false;
     }
 };
 using namespace Steinberg;
@@ -913,6 +930,18 @@ class VSTProcessor final : public NativeProcessor {
         }
         return result;
     }
+    void setEditorValue(uint32_t id,double value) override {
+        double normalized=std::clamp(controller->plainParamToNormalized(id,value),0.,1.);
+        controller->setParamNormalized(id,normalized);
+        edits[id]=normalized;
+    }
+    std::vector<uint32_t> changedParameters;
+    void parameterChanged(const EffectParameter &p) override { changedParameters.push_back(p.id); }
+    void readEditorValues(std::vector<EffectParameter> &params) override {
+        for (auto &p : params)
+            p.curve.value=controller->normalizedParamToPlain(p.id,controller->getParamNormalized(p.id));
+    }
+    bool firstProcess = true;
     void process(const float *in, float *out, int n, int64_t at,
                  const std::vector<EffectParameter> &parameters) override {
         for (auto &bus : inData)
@@ -931,7 +960,8 @@ class VSTProcessor final : public NativeProcessor {
         ParamChanges changes, returned;
         EmptyEvents events;
         for (auto &p : parameters)
-            if (at == 0 || !p.curve.points.empty()) {
+            if (firstProcess || at == 0 || !p.curve.points.empty() ||
+                std::find(changedParameters.begin(),changedParameters.end(),p.id)!=changedParameters.end()) {
                 int32 index = 0;
                 auto *q = changes.addParameterData(p.id, index);
                 for (int offset = 0; offset < n; offset += 16) {
@@ -945,6 +975,8 @@ class VSTProcessor final : public NativeProcessor {
                 q->addPoint(std::max(0, n - 1), std::clamp(last, 0., 1.), index);
                 controller->setParamNormalized(p.id, std::clamp(last, 0., 1.));
             }
+        changedParameters.clear();
+        if (n > 0) firstProcess = false;
         ProcessContext context{};
         context.sampleRate = rate;
         context.projectTimeSamples = at;
@@ -989,8 +1021,8 @@ std::vector<HostedEffect> inspectHostedEffects(const HostedEffect &e, double rat
     p->saveState(fx);
     return {fx};
 }
-HostedEffect editHostedEffect(const HostedEffect &effect, double rate, int channels,
-                              double closeAfterSeconds, const std::string &screenshot) {
+HostedEffect editHostedEffect(const HostedEffect &effect, double rate, int channels, double closeAfterSeconds,
+                              const std::string &screenshot, const std::string &editorDirectory, NSDictionary *placement) {
     auto processor = createHostedProcessor(effect, rate, channels);
     auto *native = dynamic_cast<NativeProcessor *>(processor.get());
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -1001,7 +1033,7 @@ HostedEffect editHostedEffect(const HostedEffect &effect, double rate, int chann
                                       backing:NSBackingStoreBuffered
                                         defer:NO];
     window.releasedWhenClosed = NO;
-    window.title = [branchString(effect.name) stringByAppendingString:@" · 关闭窗口保留设置"];
+    window.title = branchString(effect.name);
     NSMenu *mainMenu = [NSMenu new];
     NSMenuItem *fileMenu = [NSMenuItem new];
     fileMenu.submenu = [[NSMenu alloc] initWithTitle:@"效果器"];
@@ -1012,6 +1044,32 @@ HostedEffect editHostedEffect(const HostedEffect &effect, double rate, int chann
     [fileMenu.submenu addItem:closeItem];
     [mainMenu addItem:fileMenu];
     NSApp.mainMenu = mainMenu;
+    std::unique_ptr<PluginEditorLink> link;
+    if (!editorDirectory.empty())
+        link = std::make_unique<PluginEditorLink>(editorDirectory);
+    auto params = effect.parameters.empty() ? processor->parameters() : effect.parameters;
+    native->readEditorValues(params);
+    std::vector<double> last;
+    for (const auto &p : params)
+        last.push_back(p.curve.value);
+    auto capture = [&] {
+        native->flushEditor();
+        native->readEditorValues(params);
+        if (link)
+            link->publish(params, last);
+        HostedEffect result = effect;
+        processor->saveState(result);
+        result.parameters = params;
+        return result;
+    };
+    auto writeSnapshot = [&](NSString *file, const HostedEffect &state) {
+        NSData *data = [NSJSONSerialization dataWithJSONObject:effectJSON(state) options:0 error:nil];
+        NSString *path = [branchString(editorDirectory) stringByAppendingPathComponent:file];
+        if (!data || ![data writeToFile:path options:NSDataWritingAtomic error:nil])
+            throw std::runtime_error("插件完整状态未能同步。");
+    };
+    NSTimer *syncTimer = nil;
+    id monitor = nil;
     @try {
         try {
             NSView *view = native->openEditor(window);
@@ -1023,25 +1081,181 @@ HostedEffect editHostedEffect(const HostedEffect &effect, double rate, int chann
             window.titlebarAppearsTransparent = NO;
             [window setContentSize:view.frame.size];
             [window center];
-            [window makeKeyAndOrderFront:nil];
-            [NSApp activateIgnoringOtherApps:YES];
+            NSInteger displayedSlot = -1;
+            bool hiddenForRender = false;
+            auto syncWindow = [&] {
+                if (!link || !placement)
+                    return;
+                auto &cmd = link->commands();
+                bool hide = cmd.hiddenForRender.load();
+                if (hide != hiddenForRender) {
+                    hiddenForRender = hide;
+                    if (hide)
+                        [window orderOut:nil];
+                    else
+                        [window orderFront:nil];
+                }
+                NSInteger slot = cmd.slot.load();
+                if (displayedSlot != slot) {
+                    window.title = [NSString stringWithFormat:@"%@ · 插入 %ld · %@", placement[@"bus"],
+                                                              long(slot + 1), branchString(effect.name)];
+                    displayedSlot = slot;
+                }
+                auto r = window.frame;
+                cmd.x.store(r.origin.x);
+                cmd.y.store(r.origin.y);
+                cmd.width.store(r.size.width);
+                cmd.height.store(r.size.height);
+            };
+            if (placement) {
+                NSRect screen = NSRectFromString(placement[@"screen"]);
+                NSRect frame = window.frame;
+                double left = NSMinX(screen), right = std::max(left, NSMaxX(screen) - NSWidth(frame));
+                double top = NSMaxY(screen) - NSHeight(frame), bottom = std::min(top, NSMinY(screen));
+                NSArray *others = placement[@"others"];
+                NSPoint best = NSMakePoint(left, top);
+                double bestScore = INFINITY;
+                for (auto point : {NSMakePoint(left, top), NSMakePoint(right, top), NSMakePoint(left, bottom),
+                                   NSMakePoint(right, bottom),
+                                   NSMakePoint(std::min(right, left + 34 * others.count),
+                                               std::max(bottom, top - 34 * others.count))}) {
+                    NSRect candidate = {point, frame.size};
+                    double score = 0;
+                    for (NSString *other in others) {
+                        NSRect prior = NSRectFromString(other),
+                               overlap = NSIntersectionRect(candidate, prior);
+                        score += NSWidth(overlap) * NSHeight(overlap);
+                        if (std::abs(NSMaxY(candidate) - NSMaxY(prior)) < 20 &&
+                            std::abs(NSMinX(candidate) - NSMinX(prior)) < 45)
+                            score += 2 * NSWidth(frame) * NSHeight(frame);
+                    }
+                    if (score < bestScore) {
+                        best = point;
+                        bestScore = score;
+                    }
+                }
+                [window setFrameOrigin:best];
+                window.hidesOnDeactivate = NO;
+                window.level = NSFloatingWindowLevel;
+            }
+            syncWindow();
+            if (!hiddenForRender) {
+                [window makeKeyAndOrderFront:nil];
+                [NSApp activateIgnoringOtherApps:YES];
+            }
+            uint64_t raised = 0, lastGestureRevision = 0, tapCursor = 0;
+            double nextTick = 0;
+            if (link)
+                link->commands().editorPID.store(getpid());
+            std::string lastState = effect.state, lastController = effect.controllerState, syncError;
+            double checkGestureAt = 0;
+            double *gestureTime = &checkGestureAt;
+            if (link) {
+                auto *channel = link.get();
+                monitor = [NSEvent
+                    addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskLeftMouseUp |
+                                                         NSEventMaskKeyUp | NSEventMaskScrollWheel
+                                                 handler:^NSEvent *(NSEvent *event) {
+                                                     if (event.window != window)
+                                                         return event;
+                                                     if (event.type == NSEventTypeKeyDown &&
+                                                         !(event.modifierFlags &
+                                                           (NSEventModifierFlagCommand |
+                                                            NSEventModifierFlagControl |
+                                                            NSEventModifierFlagOption)) &&
+                                                         ![window.firstResponder
+                                                             isKindOfClass:NSTextView.class] &&
+                                                         (event.keyCode == 49 || event.keyCode == 43)) {
+                                                         if (!event.isARepeat) {
+                                                             if (event.keyCode == 49)
+                                                                 ++channel->commands().space;
+                                                             else
+                                                                 ++channel->commands().pause;
+                                                         }
+                                                         return nil;
+                                                     }
+                                                     if (event.type != NSEventTypeKeyDown)
+                                                         *gestureTime =
+                                                             NSProcessInfo.processInfo.systemUptime + .18;
+                                                     return event;
+                                                 }];
+            }
+            auto tick = [&] {
+                double now = NSProcessInfo.processInfo.systemUptime;
+                if (!link || now < nextTick)
+                    return;
+                nextTick = now + .015;
+                try {
+                    syncWindow();
+                    auto &cmd = link->commands();
+                    if (hiddenForRender && cmd.snapshot.load()==cmd.completed.load()) return;
+                    link->receiveFromHost(
+                        last, [&](uint32_t id, double value) { native->setEditorValue(id, value); });
+                    native->flushEditor();
+                    link->consumeTap(tapCursor, channels, [&](float *input, int count, int64_t at) {
+                        float output[256];
+                        native->process(input, output, count, at, {});
+                    });
+                    native->readEditorValues(params);
+                    link->publish(params, last);
+                    if (!hiddenForRender && cmd.raise.load() != raised) {
+                        raised = cmd.raise.load();
+                        [window makeKeyAndOrderFront:nil];
+                        [NSApp activateIgnoringOtherApps:YES];
+                    }
+                    uint64_t wanted = cmd.snapshot.load();
+                    bool gesture = checkGestureAt && NSProcessInfo.processInfo.systemUptime >= checkGestureAt;
+                    if (wanted != cmd.completed.load() || gesture) {
+                        auto state = capture();
+                        if (wanted != cmd.completed.load()) {
+                            writeSnapshot(@"snapshot.json", state);
+                            cmd.completed.store(wanted);
+                        }
+                        if (gesture) {
+                            checkGestureAt = 0;
+                            // Private-only controls (e.g. an IR selector) have no parameter event.
+                            if (cmd.revision.load() == lastGestureRevision &&
+                                (state.state != lastState || state.controllerState != lastController)) {
+                                writeSnapshot(@"private.json", state);
+                                ++cmd.opaque;
+                            }
+                            lastGestureRevision = cmd.revision.load();
+                            lastState = std::move(state.state);
+                            lastController = std::move(state.controllerState);
+                        }
+                    }
+                } catch (const std::exception &e) {
+                    syncError = e.what();
+                    [window close];
+                }
+            };
+            if (link) {
+                // Common modes keep knob drags live even inside a Cocoa tracking loop.
+                syncTimer = [NSTimer timerWithTimeInterval:1. / 40
+                                                   repeats:YES
+                                                     block:^(NSTimer *) {
+                                                         tick();
+                                                     }];
+                [NSRunLoop.mainRunLoop addTimer:syncTimer forMode:NSRunLoopCommonModes];
+            }
             auto started = std::chrono::steady_clock::now();
-            while (window.visible) {
-                NSEvent *event =
-                    [NSApp nextEventMatchingMask:NSEventMaskAny
-                                       untilDate:[NSDate dateWithTimeIntervalSinceNow:.02]
-                                          inMode:NSDefaultRunLoopMode
-                                         dequeue:YES];
+            while ((window.visible || hiddenForRender) && syncError.empty()) {
+                NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                                    untilDate:[NSDate dateWithTimeIntervalSinceNow:.02]
+                                                       inMode:NSDefaultRunLoopMode
+                                                      dequeue:YES];
                 if (event)
                     [NSApp sendEvent:event];
                 [NSApp updateWindows];
-                native->flushEditor();
+                if (link)
+                    tick();
+                else
+                    native->flushEditor();
                 if (closeAfterSeconds > 0 &&
-                    std::chrono::duration<double>(std::chrono::steady_clock::now() - started)
-                            .count() >= closeAfterSeconds) {
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() >=
+                        closeAfterSeconds) {
                     if (!screenshot.empty()) {
-                        NSBitmapImageRep *rep =
-                            [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+                        NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
                         [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
                         [[rep representationUsingType:NSBitmapImageFileTypePNG
                                            properties:@{}] writeToFile:branchString(screenshot)
@@ -1050,14 +1264,14 @@ HostedEffect editHostedEffect(const HostedEffect &effect, double rate, int chann
                     [window close];
                 }
             }
-            HostedEffect result = effect;
-            processor->saveState(result);
-            result.parameters = processor->parameters();
-            // Vendor controls replace base values; explicitly drawn automation is retained.
-            for (auto &p : result.parameters)
-                for (const auto &old : effect.parameters)
-                    if (old.id == p.id)
-                        p.curve.points = old.curve.points;
+            [syncTimer invalidate];
+            if (monitor) {
+                [NSEvent removeMonitor:monitor];
+                monitor = nil;
+            }
+            if (!syncError.empty())
+                throw std::runtime_error(syncError);
+            auto result = capture();
             native->closeEditor();
             window.contentView = nil;
             return result;
@@ -1070,6 +1284,11 @@ HostedEffect editHostedEffect(const HostedEffect &effect, double rate, int chann
     } @catch (NSException *e) {
         [window close];
         throw std::runtime_error(branchText(e.reason));
+    } @finally {
+        [syncTimer invalidate];
+
+        if (monitor)
+            [NSEvent removeMonitor:monitor];
     }
 }
 } // namespace sk

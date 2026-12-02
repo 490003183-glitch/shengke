@@ -5,6 +5,7 @@
     if (!status.error.empty()) {
         [self stop];
         self.status = ns(status.error);
+        if (self.branchWorkspace) self.parallelStatus.stringValue = self.status;
         [self refresh];
         return;
     }

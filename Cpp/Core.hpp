@@ -78,6 +78,7 @@ struct KeyRegion {
     bool confirmed = false;
     uint64_t id = 0;
     std::optional<KeyTarget> target;
+    bool manualSplitStart = false; // Keep this boundary without confirming the detected Key.
 };
 struct KeyMap {
     KeyParameters parameters;
