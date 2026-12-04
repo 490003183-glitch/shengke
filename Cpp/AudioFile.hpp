@@ -40,6 +40,7 @@ Document readVorbis(const std::filesystem::path &, const std::function<void(doub
                     uint64_t maxPCMBytes);
 void writeAudio(const Document &, const std::filesystem::path &, const Encoding &,
                 const Source *overwrite = nullptr, bool exclusive = false);
-std::vector<Encoding> copyFormats(const Document &);
+std::vector<Encoding> copyFormats(const Document &, double outputRate = 0);
+void writeCopy(const Document &, const std::filesystem::path &, const Encoding &);
 Document exportClip(const Document &, Range, double pendingDB = 0, double gainFadeMS = 15);
 } // namespace sk

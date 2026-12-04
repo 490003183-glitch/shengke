@@ -139,8 +139,9 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
 - (void)automationCursor:(NSEventModifierFlags)flags;
 @property SKKnob *knob;
 @property NSPoint downPoint;
-@property BOOL panning, edge, exportCandidate, selecting, draggingFile;
-@property double originalStart, dragX;
+@property BOOL panning, exportCandidate, selecting, draggingFile;
+@property NSInteger resizeSide; // -1 for the start, +1 for the end, 0 for a new selection
+@property double originalStart, dragX, grabOffset;
 @property Frame anchor;
 @property NSTimer *autoScrollTimer;
 - (Frame)frameAt:(double)x;
@@ -387,7 +388,7 @@ struct BranchEditor {
 @property NSURL *pendingURL;
 @property(copy) void (^afterSave)(void);
 @property NSSavePanel *savePanel;
-@property NSPopUpButton *formatPicker;
+@property NSPopUpButton *formatPicker, *outputRatePicker;
 @property NSString *previousExtension;
 @property id keyMonitor;
 @property id modifierMonitor;
@@ -601,6 +602,7 @@ struct BranchEditor {
 @interface SKApp (FeedbackChecks)
 - (void)runFeedbackChecks;
 - (void)runTrackFeedbackChecks;
+- (void)runSelectionEdgeChecks;
 @end
 #endif
 
@@ -825,7 +827,7 @@ struct BranchEditor {
     [self.knob setAccessibilityValue:[NSString stringWithFormat:@"%+.1f dB", a.pendingDB]];
     self.knob.hidden = self.overview || a.state.selection.empty() || right <= left;
     self.knob.frame = NSMakeRect(
-        std::clamp((left + right) / 2 - 128, 48., std::max(48., self.bounds.size.width - 272)), 36,
+        std::clamp((left + right) / 2 - 128, 48., std::max(48., self.bounds.size.width - 272)), right - left < 280 ? 55 : 36,
         256, 40);
     self.knob.needsDisplay = YES;
 }
@@ -990,6 +992,7 @@ struct BranchEditor {
             for (Frame f : {a.state.selection.begin, a.state.selection.end}) {
                 double x = [self xAt:f];
                 if (x >= left && x <= right) {
+                    line(NSMakePoint(x, top), NSMakePoint(x, bottom), [mint() colorWithAlphaComponent:.85]);
                     [mint() setFill];
                     [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x - 3, top, 6, 18)
                                                      xRadius:2
@@ -1010,6 +1013,35 @@ struct BranchEditor {
         }
     }
     [self updateKnob];
+}
+- (NSInteger)selectionEdgeAt:(NSPoint)p {
+    if (self.overview || !self.owner || ![self.owner canEdit] || p.y < 34 ||
+        p.y > NSMaxY(self.bounds)) return 0;
+    const auto range = self.owner->editor.state.selection;
+    if (range.empty()) return 0;
+    const double left = [self left], right = left + [self plotWidth];
+    auto distance = [&](Frame frame) {
+        const double x = [self xAt:frame];
+        return x >= left && x <= right ? std::abs(p.x - x) : INFINITY;
+    };
+    const double startDistance = distance(range.begin), endDistance = distance(range.end);
+    if (std::min(startDistance, endDistance) > 7) return 0;
+    return startDistance <= endDistance ? -1 : 1;
+}
+- (void)dragSelectionToX:(double)x {
+    const Frame frame = [self frameAt:x - self.grabOffset];
+    if (!self.resizeSide) {
+        [self.owner select:{std::min(frame, self.anchor), std::max(frame, self.anchor)}];
+        return;
+    }
+    auto &editor = self.owner->editor;
+    const Range range = self.resizeSide < 0 ? Range{std::min(frame, self.anchor - 1), self.anchor}
+                                            : Range{self.anchor, std::max(frame, self.anchor + 1)};
+    if (range.begin == editor.state.selection.begin && range.end == editor.state.selection.end) return;
+    editor.select(range);
+    if (!self.owner.playing && !self.owner.paused) self.owner.playhead = range.begin;
+    self.owner.keyboardSelection = NO;
+    [self.owner refresh];
 }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
@@ -1035,6 +1067,7 @@ struct BranchEditor {
     if (self.overview) return;
     if (!self.knob.hidden && NSPointInRect(p, self.knob.frame)) [NSCursor.resizeUpDownCursor set];
     else if (flags & NSEventModifierFlagOption) [automationEraserCursor() set];
+    else if (self.resizeSide || [self selectionEdgeAt:p]) [NSCursor.resizeLeftRightCursor set];
     else {
         NSInteger lane = 0;
         NSInteger hit = [self.owner canEdit] ? [self volumeHit:p lane:&lane] : -2;
@@ -1056,12 +1089,21 @@ struct BranchEditor {
     }
     if (![self.owner canEdit] || !self.owner->editor.state.audio.frames())
         return;
-    if (!self.overview && [self beginVolume:event]) return;
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    const BOOL erasing = (event.modifierFlags & NSEventModifierFlagOption) != 0;
+    NSInteger hit = erasing ? 0 : [self selectionEdgeAt:point];
+    if (!self.overview && !hit && [self beginVolume:event]) return;
     [self.window makeFirstResponder:self];
     [self.owner flushGain];
-    [self.owner stop];
     auto &a = self.owner->editor;
-    self.downPoint = [self convertPoint:event.locationInWindow fromView:nil];
+    auto r = a.state.selection;
+    const BOOL extend = !self.overview && !r.empty() && (event.modifierFlags & NSEventModifierFlagShift);
+    self.resizeSide = hit;
+    if (!hit && extend)
+        self.resizeSide = std::abs(point.x - [self xAt:r.begin]) <= std::abs(point.x - [self xAt:r.end]) ? -1 : 1;
+    if (!self.resizeSide) [self.owner stop];
+    self.grabOffset = hit ? point.x - [self xAt:hit < 0 ? r.begin : r.end] : 0;
+    self.downPoint = point;
     self.dragX = self.downPoint.x;
     self.originalStart = a.viewStart;
     self.panning = (event.modifierFlags & NSEventModifierFlagOption) != 0;
@@ -1074,27 +1116,25 @@ struct BranchEditor {
         [self.owner refresh];
         return;
     }
-    if (event.clickCount == 2) {
+    if (event.clickCount == 2 && !hit) {
+        self.resizeSide = 0;
         [self.owner select:{0, a.state.audio.frames()}];
         return;
     }
     if (self.panning)
         return;
     Frame f = [self frameAt:self.downPoint.x];
-    auto r = a.state.selection;
-    self.edge = !r.empty() && ((event.modifierFlags & NSEventModifierFlagShift) ||
-                               std::min(abs(self.downPoint.x - [self xAt:r.begin]),
-                                        abs(self.downPoint.x - [self xAt:r.end])) <= 7);
-    if (!self.edge && f >= r.begin && f < r.end && self.downPoint.y >= 34) {
+    if (!self.resizeSide && f >= r.begin && f < r.end && self.downPoint.y >= 34) {
         self.exportCandidate = YES;
         self.anchor = f;
         return;
     }
-    self.anchor = self.edge ? (abs(f - r.begin) < abs(f - r.end) ? r.end : r.begin) : f;
-    [self.owner select:{std::min(f, self.anchor), std::max(f, self.anchor)}];
+    self.anchor = self.resizeSide < 0 ? r.end : self.resizeSide > 0 ? r.begin : f;
+    if (self.resizeSide) [NSCursor.resizeLeftRightCursor set];
+    if (!hit) [self dragSelectionToX:self.downPoint.x];
     __weak SKWave *weak = self;
     self.autoScrollTimer = [NSTimer
-        scheduledTimerWithTimeInterval:.03
+        timerWithTimeInterval:.03
                                repeats:YES
                                  block:^(NSTimer *t) {
                                      SKWave *s = weak;
@@ -1108,11 +1148,10 @@ struct BranchEditor {
                                          s.owner->editor.pan(
                                              std::clamp(outside / [s plotWidth], -.08, .08) *
                                              s.owner->editor.viewLength);
-                                         Frame f = [s frameAt:s.dragX];
-                                         [s.owner
-                                             select:{std::min(f, s.anchor), std::max(f, s.anchor)}];
+                                         [s dragSelectionToX:s.dragX];
                                      }
                                  }];
+    [NSRunLoop.mainRunLoop addTimer:self.autoScrollTimer forMode:NSRunLoopCommonModes];
 }
 - (void)mouseDragged:(NSEvent *)e {
     if (volumeEraseGesture) return;
@@ -1158,10 +1197,9 @@ struct BranchEditor {
             self.originalStart - (p.x - self.downPoint.x) / [self plotWidth] * a.viewLength;
         a.clampView();
         [self.owner refresh];
-    } else if (self.edge || abs(p.x - self.downPoint.x) >= 3 || self.selecting) {
+    } else if (self.resizeSide || abs(p.x - self.downPoint.x) >= 3 || self.selecting) {
         self.selecting = YES;
-        Frame f = [self frameAt:p.x];
-        [self.owner select:{std::min(f, self.anchor), std::max(f, self.anchor)}];
+        [self dragSelectionToX:p.x];
     }
 }
 - (void)mouseUp:(NSEvent *)e {
@@ -1169,11 +1207,15 @@ struct BranchEditor {
     if (volumeEditing) { [self finishVolume]; return; }
     [self.autoScrollTimer invalidate];
     self.autoScrollTimer = nil;
+    if (self.resizeSide && self.selecting && [self.owner canEdit])
+        [self dragSelectionToX:[self convertPoint:e.locationInWindow fromView:nil].x];
+    self.resizeSide = 0;
     if (self.owner->editor.state.audio.frames() && self.exportCandidate && !self.draggingFile)
         [self.owner select:{self.anchor, self.anchor}];
     self.panning = NO;
     self.exportCandidate = NO;
     self.selecting = NO;
+    [self mouseMoved:e];
 }
 - (void)scrollWheel:(NSEvent *)e {
     if (!self.owner->editor.state.audio.frames() || ![self.owner canEdit])
@@ -1357,8 +1399,8 @@ static NSComboBox *keyPicker(NSRect);
     if (keyStream && !liveVolume && (self.playing || self.paused) &&
         playback.revision == editor.state.audio.revision &&
         (keyGainDB != editor.pendingDB || keyGainFadeMS != editor.gainFadeMS ||
-         keyGainRange.begin != editor.state.selection.begin ||
-         keyGainRange.end != editor.state.selection.end)) {
+         (editor.pendingDB && (keyGainRange.begin != editor.state.selection.begin ||
+                               keyGainRange.end != editor.state.selection.end)))) {
         Frame cursor = self.playhead;
         Range range = playRange;
         bool paused = self.paused, preview = self.previewing;
@@ -1426,7 +1468,7 @@ static NSComboBox *keyPicker(NSRect);
         else
             path = std::filesystem::path(str(NSHomeDirectory())) /
                    "Library/Application Support/WaveStudio/使用建议.md";
-        notesStore = std::make_unique<Notes>(path, "0.29.0-cpp");
+        notesStore = std::make_unique<Notes>(path, "0.30.0-cpp");
     } catch (const std::exception &e) {
         self.status = ns(e.what());
     }
@@ -1517,7 +1559,9 @@ static NSComboBox *keyPicker(NSRect);
         scheduledTimerWithTimeInterval:1
                                repeats:NO
                                  block:^(NSTimer *t) {
-                                     if ([args containsObject:@"--track-feedback-checks"])
+                                     if ([args containsObject:@"--selection-edges-checks"])
+                                         [self runSelectionEdgeChecks];
+                                     else if ([args containsObject:@"--track-feedback-checks"])
                                          [self runTrackFeedbackChecks];
                                      else if ([args containsObject:@"--key-target-controls-checks"])
                                          [self runKeyTargetControlChecks];
@@ -1858,57 +1902,91 @@ static NSComboBox *keyPicker(NSRect);
     self.savePanel.nameFieldStringValue = [name stringByAppendingPathExtension:ext];
     self.previousExtension = ext;
 }
+- (void)copyRateChanged:(id)sender {
+    const double rate = [self.outputRatePicker.selectedItem.representedObject doubleValue];
+    const NSInteger previous = self.formatPicker.indexOfSelectedItem;
+    std::optional<Encoding> old;
+    if (previous >= 0) old = formats.at(previous);
+    const BOOL preferSource = source && writableEncoding(source->encoding) &&
+                              source->encoding.format.mSampleRate == rate;
+    try {
+        auto choices = copyFormats(editor.state.audio, rate);
+        if (preferSource) choices.insert(choices.begin(), source->encoding);
+        formats = std::move(choices);
+    } catch (const std::exception &e) {
+        if (old) [self.outputRatePicker selectItemWithTag:NSInteger(old->format.mSampleRate)];
+        self.status = ns(e.what());
+        [self refresh];
+        return;
+    }
+    [self.formatPicker removeAllItems];
+    NSInteger selection = preferSource ? 0 : 1; // WAV 24-bit when source encoding is unavailable.
+    BOOL matched = NO;
+    for (size_t i = 0; i < formats.size(); ++i) {
+        const auto &f = formats[i];
+        NSString *title = ns(f.label());
+        if (preferSource && i == 0)
+            title = [(source->canOverwrite() ? @"与源文件相同 · " : @"内部原编码 · ") stringByAppendingString:title];
+        [self.formatPicker addItemWithTitle:title];
+        if (!matched && old && old->container == f.container && old->format.mFormatID == f.format.mFormatID &&
+            old->bits == f.bits && old->format.mFormatFlags == f.format.mFormatFlags) {
+            selection = i;
+            matched = YES;
+        }
+    }
+    [self.formatPicker selectItemAtIndex:selection];
+    [self formatChanged:self.formatPicker];
+}
 - (void)saveCopy {
     if ((![self canEdit] && !(self.branchWorkspace && self.afterSave)) || !editor.state.audio.frames())
         return;
     [self flushGain];
     [self stop];
-    BOOL preferSource = source && writableEncoding(source->encoding);
-    try {
-        formats = copyFormats(editor.state.audio);
-        if (preferSource)
-            formats.insert(formats.begin(), source->encoding);
-    } catch (const std::exception &e) {
-        self.afterSave = nil;
-        [self error:ns(e.what())];
-        return;
-    }
     self.savePanel = [NSSavePanel savePanel];
     self.savePanel.title = @"保存为副本";
     self.savePanel.canCreateDirectories = YES;
     self.savePanel.allowsOtherFileTypes = NO;
     self.savePanel.extensionHidden = NO;
-    self.previousExtension = ns(preferSource ? source->encoding.extension() : "wav");
+    self.previousExtension = @"wav";
     self.savePanel.nameFieldStringValue = [[self.fileName.stringByDeletingPathExtension
         stringByAppendingString:@"-副本"] stringByAppendingPathExtension:self.previousExtension];
     if (source)
         self.savePanel.directoryURL =
             [NSURL fileURLWithPath:ns(source->path.parent_path().string())];
-    NSView *accessory = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 450, 70)];
-    NSTextField *l = field(@"格式：", 12);
-    l.frame = NSMakeRect(8, 40, 48, 22);
-    [accessory addSubview:l];
-    self.formatPicker = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(60, 36, 380, 28)
-                                                   pullsDown:NO];
-    // copyFormats lists encoders for this audio. The save sheet disables editor commands only.
+    NSView *accessory = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 450, 86)];
+    NSTextField *rateLabel = field(@"采样率", 12);
+    rateLabel.frame = NSMakeRect(8, 52, 52, 22);
+    [accessory addSubview:rateLabel];
+    self.outputRatePicker = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(68, 49, 372, 28) pullsDown:NO];
+    self.outputRatePicker.autoenablesItems = NO;
+    const double sourceRate = editor.state.audio.rate;
+    for (double rate : {sourceRate, 32000., 44100., 48000., 96000.}) {
+        if ([self.outputRatePicker indexOfItemWithTag:NSInteger(rate)] >= 0) continue;
+        NSString *title = [NSString stringWithFormat:@"%g kHz%@", rate/1000,
+                                    rate == sourceRate ? @"（源采样率）" : @""];
+        [self.outputRatePicker addItemWithTitle:title];
+        self.outputRatePicker.lastItem.representedObject = @(rate);
+        self.outputRatePicker.lastItem.tag = NSInteger(rate);
+    }
+    self.outputRatePicker.target = self;
+    self.outputRatePicker.action = @selector(copyRateChanged:);
+    [accessory addSubview:self.outputRatePicker];
+    NSTextField *formatLabel = field(@"格式", 12);
+    formatLabel.frame = NSMakeRect(8, 16, 52, 22);
+    [accessory addSubview:formatLabel];
+    self.formatPicker = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(68, 13, 372, 28) pullsDown:NO];
     self.formatPicker.autoenablesItems = NO;
-    for (size_t i = 0; i < formats.size(); ++i)
-        [self.formatPicker
-            addItemWithTitle:(preferSource && i == 0)
-                                 ? [(source->canOverwrite() ? @"与源文件相同 · " : @"内部原编码 · ")
-                                       stringByAppendingString:ns(formats[i].label())]
-                                 : ns(formats[i].label())];
-    if (!preferSource)
-        [self.formatPicker selectItemAtIndex:1];
     self.formatPicker.target = self;
     self.formatPicker.action = @selector(formatChanged:);
     [accessory addSubview:self.formatPicker];
-    NSTextField *hint = field(@"保存完整音频，保持采样率与声道；源文件不变。", 11);
-    hint.textColor = NSColor.secondaryLabelColor;
-    hint.frame = NSMakeRect(60, 6, 380, 24);
-    [accessory addSubview:hint];
     self.savePanel.accessoryView = accessory;
-    [self formatChanged:self.formatPicker];
+    [self copyRateChanged:self.outputRatePicker];
+    if (!self.formatPicker.numberOfItems) {
+        self.afterSave = nil;
+        self.savePanel = nil;
+        [self error:self.status];
+        return;
+    }
     self.panelOpen = YES;
     [self refresh];
     [self.savePanel
@@ -1919,6 +1997,7 @@ static NSComboBox *keyPicker(NSRect);
                    auto encoding = self->formats.at(self.formatPicker.indexOfSelectedItem);
                    self.savePanel = nil;
                    self.formatPicker = nil;
+                   self.outputRatePicker = nil;
                    if (result != NSModalResponseOK || !url) {
                        self.afterSave = nil;
                        [self refresh];
@@ -1931,7 +2010,7 @@ static NSComboBox *keyPicker(NSRect);
                        task:[d, src, path, encoding] {
                            if (src && std::filesystem::weakly_canonical(path) == src->path)
                                throw std::runtime_error("副本不能使用源文件的路径，请另取文件名。");
-                           writeAudio(d, path, encoding);
+                           writeCopy(d, path, encoding);
                        }
                        completion:^{
                            [self completeSave:d.revision
@@ -2181,7 +2260,7 @@ static NSComboBox *keyPicker(NSRect);
                 (self.loop && !self.previewing)
                     ? playRange.begin + (origin - playRange.begin + elapsed) % playRange.size()
                     : std::min(playRange.end, origin + elapsed);
-            if (self.follow && !self.previewing &&
+            if (self.follow && !self.previewing && !self.root.wave.resizeSide &&
                 (self.playhead < editor.viewStart ||
                  self.playhead > editor.viewStart + editor.viewLength * .92)) {
                 editor.viewStart = self.playhead - editor.viewLength * .15;
@@ -2422,7 +2501,7 @@ static NSComboBox *keyPicker(NSRect);
         v.layer.borderColor = color(1, 1, 1, .18).CGColor;
         v.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         self.notesOverlay = v;
-        NSTextField *title = field(@"使用建议 · v0.29.0", 17);
+        NSTextField *title = field(@"使用建议 · v0.30.0", 17);
         title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         title.frame = NSMakeRect(16, 412, 578, 24);
         [v addSubview:title];
@@ -2458,7 +2537,7 @@ static NSComboBox *keyPicker(NSRect);
         [self.notesText setAccessibilityLabel:@"使用建议正文"];
         scroll.documentView = self.notesText;
         [v addSubview:scroll];
-        self.notesStatus = field(@"已保存 · v0.29.0", 11);
+        self.notesStatus = field(@"已保存 · v0.30.0", 11);
         self.notesStatus.textColor = NSColor.secondaryLabelColor;
         self.notesStatus.frame = NSMakeRect(16, 16, 470, 20);
         [v addSubview:self.notesStatus];
@@ -2563,7 +2642,7 @@ static NSComboBox *keyPicker(NSRect);
     if (tag == 1) {
         [NSApp orderFrontStandardAboutPanelWithOptions:@{
             NSAboutPanelOptionApplicationName : @"声刻 C++",
-            NSAboutPanelOptionApplicationVersion : @"0.29.0 开发预览"
+            NSAboutPanelOptionApplicationVersion : @"0.30.0 开发预览"
         }];
         return;
     }

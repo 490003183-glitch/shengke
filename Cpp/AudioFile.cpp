@@ -417,65 +417,90 @@ void writeAudio(const Document &d, const std::filesystem::path &destination, con
         throw;
     }
 }
-std::vector<Encoding> copyFormats(const Document &d) {
+std::vector<Encoding> copyFormats(const Document &d, double outputRate) {
+    const double rate = outputRate ? outputRate : d.rate;
     std::vector<Encoding> out = {
-        Encoding::pcm(d.rate, d.channels, 16), Encoding::pcm(d.rate, d.channels),
-        Encoding::pcm(d.rate, d.channels, 32, true),
-        Encoding::pcm(d.rate, d.channels, 24, false, true),
-        Encoding::compressed(d.rate, d.channels, kAudioFormatAppleLossless)};
-    if (d.frames() >= 4608)
-        out.push_back(Encoding::compressed(d.rate, d.channels, kAudioFormatFLAC));
-    if (d.rate == 32000 || d.rate == 44100 || d.rate == 48000)
-        out.push_back(Encoding::compressed(d.rate, d.channels, kAudioFormatMPEG4AAC));
-    for (double rate : {8000., 11025., 12000., 16000., 22050., 24000., 44100., 48000.})
-        if (d.rate == rate)
-            out.push_back(Encoding::compressed(d.rate, d.channels, kAudioFormatMPEGLayer3));
+        Encoding::pcm(rate, d.channels, 16), Encoding::pcm(rate, d.channels),
+        Encoding::pcm(rate, d.channels, 32, true),
+        Encoding::pcm(rate, d.channels, 24, false, true),
+        Encoding::compressed(rate, d.channels, kAudioFormatAppleLossless)};
+    if (std::llround(d.frames() * rate / d.rate) >= 4608)
+        out.push_back(Encoding::compressed(rate, d.channels, kAudioFormatFLAC));
+    if (rate == 32000 || rate == 44100 || rate == 48000)
+        out.push_back(Encoding::compressed(rate, d.channels, kAudioFormatMPEG4AAC));
+    for (double supported : {8000., 11025., 12000., 16000., 22050., 24000., 44100., 48000.})
+        if (rate == supported)
+            out.push_back(Encoding::compressed(rate, d.channels, kAudioFormatMPEGLayer3));
     return out;
 }
 struct ResampleInput {
-    std::vector<float> samples;
-    size_t cursor = 0;
+    const Document &audio;
+    Range range;
+    UInt32 channels;
+    double gainDB, fadeMS;
+    Frame position;
+    std::vector<float> block;
 };
 static OSStatus supply(AudioConverterRef, UInt32 *count, AudioBufferList *data,
                        AudioStreamPacketDescription **, void *opaque) {
-    auto &input = *(ResampleInput *)opaque;
-    *count = UInt32(std::min<size_t>(*count, input.samples.size() / 2 - input.cursor));
+    auto &in = *static_cast<ResampleInput *>(opaque);
+    *count = std::min<UInt32>(*count, 16384);
+    // The converter may request look-ahead beyond the last frame. Emit silence there
+    // and let the output frame budget determine the exact duration.
+    in.block.assign(size_t(*count) * in.channels, 0.f);
+    const Frame frames = std::min<Frame>(*count, in.range.end - in.position);
+    if (frames > 0) {
+        auto samples = in.audio.samples({in.position, in.position + frames});
+        if (!in.gainDB && in.channels == in.audio.channels)
+            std::copy(samples.begin(), samples.end(), in.block.begin());
+        else for (Frame i = 0; i < frames; ++i) {
+            const float gain = gainMultiplier(in.position+i, in.range, in.gainDB, in.audio.rate, in.fadeMS);
+            for (UInt32 ch = 0; ch < in.channels; ++ch)
+                in.block[size_t(i)*in.channels+ch] =
+                    samples[size_t(i)*in.audio.channels+std::min<int>(ch, in.audio.channels-1)] * gain;
+        }
+        in.position += frames;
+    }
     data->mNumberBuffers = 1;
-    data->mBuffers[0] = {2, *count * 8, input.samples.data() + input.cursor * 2};
-    input.cursor += *count;
+    data->mBuffers[0] = {in.channels, *count * in.channels * UInt32(sizeof(float)), in.block.data()};
     return noErr;
 }
-Document exportClip(const Document &d, Range r, double db, double gainFadeMS) {
-    d.check(r);
-    if (r.empty())
-        throw std::runtime_error("请先选择片段。");
-    auto v = d.samples(r);
-    ResampleInput input;
-    input.samples.resize(size_t(r.size() + 1024) * 2);
-    for (Frame i = 0; i < r.size(); ++i)
-        for (int c = 0; c < 2; ++c)
-            input.samples[size_t(i) * 2 + c] =
-                v[size_t(i) * d.channels + std::min(c, d.channels - 1)] *
-                gainMultiplier(r.begin + i, r, db, d.rate, gainFadeMS);
-    auto a = floatFormat(d.rate, 2), b = floatFormat(48000, 2);
+static std::vector<float> resample(const Document &d, Range range, double rate, UInt32 channels,
+                                   double gainDB = 0, double fadeMS = 15) {
+    ResampleInput input{d, range, channels, gainDB, fadeMS, range.begin, {}};
+    auto a = floatFormat(d.rate, channels), b = floatFormat(rate, channels);
     Converter converter;
     check(AudioConverterNew(&a, &b, &converter.value), "无法创建重采样器");
     UInt32 quality = kAudioConverterQuality_Max;
     AudioConverterSetProperty(converter.value, kAudioConverterSampleRateConverterQuality,
                               sizeof(quality), &quality);
-    Frame frames = std::max<Frame>(1, llround(r.size() / d.rate * 48000));
-    std::vector<float> output(size_t(frames) * 2);
-    Frame at = 0;
-    while (at < frames) {
+    const Frame frames = std::max<Frame>(1, llround(range.size() * rate / d.rate));
+    std::vector<float> output(size_t(frames) * channels);
+    for (Frame at = 0; at < frames;) {
         UInt32 count = UInt32(std::min<Frame>(16384, frames - at));
-        AudioBufferList list{1, {{2, count * 8, output.data() + size_t(at) * 2}}};
+        AudioBufferList list{1, {{channels, count * channels * UInt32(sizeof(float)),
+                                  output.data() + size_t(at) * channels}}};
         check(AudioConverterFillComplexBuffer(converter.value, supply, &input, &count, &list,
-                                              nullptr),
-              "选区重采样失败");
-        if (!count)
-            throw std::runtime_error("选区转换未完整输出。");
+                                              nullptr), "音频重采样失败");
+        if (!count) throw std::runtime_error("音频转换未完整输出。");
         at += count;
     }
+    return output;
+}
+void writeCopy(const Document &d, const std::filesystem::path &path, const Encoding &encoding) {
+    const double rate = encoding.format.mSampleRate;
+    if (rate == d.rate) {
+        writeAudio(d, path, encoding);
+        return;
+    }
+    auto output = resample(d, {0, d.frames()}, rate, d.channels);
+    writeAudio(Document::from(rate, d.channels, std::move(output)), path, encoding);
+}
+Document exportClip(const Document &d, Range r, double db, double gainFadeMS) {
+    d.check(r);
+    if (r.empty()) throw std::runtime_error("请先选择片段。");
+    auto output = resample(d, r, 48000, 2, db, gainFadeMS);
+    const Frame frames = output.size() / 2;
     Frame edge = std::min<Frame>(720, std::max<Frame>(1, (frames - 1) / 2));
     for (Frame i = 0; i < frames; ++i) {
         double t = std::min(1., double(std::min(i, frames - 1 - i)) / edge);

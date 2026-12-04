@@ -1,6 +1,6 @@
 # 声刻 · Shengke
 
-Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.29.0 — C++ development preview.**
+Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.30.0 — C++ development preview.**
 
 声刻是一款 Mac 单文件音频编辑器。编辑、文件读写、调性识别与转调使用 C++17，原生窗口、菜单、拖放和播放录音通过 Objective-C++ 连接 macOS；新应用不编译 Swift。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
 
@@ -8,7 +8,7 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 
 实际运行界面：上方为全曲总览，中间为左右声道波形，右侧可精确设置选区并处理音频，底部提供试听和电平显示。
 
-[下载 macOS 安装包（Apple Silicon，macOS 14+）](https://github.com/490003183-glitch/shengke/releases/tag/v0.20.2)
+[下载 macOS 安装包（Apple Silicon，macOS 14+）](https://github.com/490003183-glitch/shengke/releases/tag/v0.30.0)
 
 Key块右键的目标框提供独立半音数值框和−／＋按钮，每次调整1半音，同步显示目标调号。点击「设置目标」确认，再统一「执行移调」；数字偏移保留跨八度数值。
 
@@ -19,7 +19,7 @@ Key块右键的目标框提供独立半音数值框和−／＋按钮，每次�
 在 Finder 右键音频 →「打开方式」→「声刻 C++」，或将文件拖入窗口 / Dock 图标。顶部保留三个文件动作：
 
 1. **写入并覆盖原文件**（⌘S）：按源文件编码保存完整编辑结果。
-2. **保存为副本**（⇧⌘S）：在保存窗口选择格式，默认与源文件相同；支持 WAV 16/24/32-bit float、AIFF 24-bit、FLAC、ALAC、AAC 和 MP3。保留采样率/声道，源文件不变。
+2. **保存为副本**（⇧⌘S）：在保存窗口选择格式，默认与源文件相同；支持 WAV 16/24/32-bit float、AIFF 24-bit、FLAC、ALAC、AAC 和 MP3。采样率默认跟随源文件，也可选择 32、44.1、48 或 96 kHz。可选编码随采样率更新，副本保留原声道数。
 3. **删除源文件并保存为 WAV**：原目录写入完整 WAV 24-bit，回读验证通过后将源文件移入废纸篓。
 
 **⌘W / 文件 → 关闭文件** 只关闭当前音频，保留主编辑窗口；未保存修改仍提示保存、取消或放弃。
@@ -28,7 +28,7 @@ Key块右键的目标框提供独立半音数值框和−／＋按钮，每次�
 
 三个按钮始终保存完整文件。需要独立片段时，选中后按住选区内部拖到 Finder 文件夹，输出 WAV **48 kHz / 24-bit / 立体声**，首尾各加 **15 ms** 淡入淡出；短片段自动缩短淡化长度。
 
-顶部中间的**快捷按钮区**默认提供「识别 Key」「移调」「分路」三个方形按钮，共用工具菜单的功能。点击「＋」勾选需要显示的工具，右键按钮可移除；选择保留到下次启动，移除按钮不会删除工具。波形区用 I 形指针框选，音量线上用铅笔加点。主波形和分路轨道均可按 G 横向放大、H 横向缩小。
+顶部中间的**快捷按钮区**默认提供「识别 Key」「移调」「分路」三个方形按钮，共用工具菜单的功能。点击「＋」勾选需要显示的工具，右键按钮可移除；选择保留到下次启动，移除按钮不会删除工具。在主波形拖出选区，移到任一侧边缘出现左右箭头后，再拖动微调。另一端固定，右侧实时显示起点、终点与长度。音量线上用铅笔加点。主波形和分路轨道均可按 G 横向放大、H 横向缩小。
 
 ## 调性识别与转调
 

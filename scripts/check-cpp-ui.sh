@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 check_scope="${1:-}"
 case "$check_scope" in
-  track-feedback|loudness-controls|playback|live-volume|gain-controls|branch-feedback|live-editor|branch-rack|branch-controls|key-split|key-target-controls|key-definition|mode-feedback|branch-workspace|peak-protection|quick-tools|undo-shortcuts|wave-scale|key-streaming|key-feedback|import|notes|feedback|plugins|key-workflow|key-ui|all) ;;
+  selection-edges|track-feedback|loudness-controls|playback|live-volume|gain-controls|branch-feedback|live-editor|branch-rack|branch-controls|key-split|key-target-controls|key-definition|mode-feedback|branch-workspace|peak-protection|quick-tools|undo-shortcuts|wave-scale|key-streaming|key-feedback|import|notes|feedback|plugins|key-workflow|key-ui|all) ;;
   *) printf 'Choose the related scope: key-split, peak-protection, quick-tools, undo-shortcuts, wave-scale, key-streaming, key-feedback, import, notes, feedback, plugins, key-workflow, key-ui, or explicitly all for the full suite.\n' >&2; exit 2 ;;
 esac
 ./scripts/build-lame.sh
@@ -23,11 +23,11 @@ xcrun clang++ -std=c++17 -O2 -fobjc-arc -DSK_UI_CHECKS -mmacosx-version-min=14.0
   -framework UniformTypeIdentifiers -Wl,-rpath,"$PWD/ThirdParty/lame/install/lib" \
   -o .cpp-build/UIChecks
 case "$check_scope" in
-  track-feedback)
-    fixture="$(mktemp -d "$PWD/.cpp-build/track-feedback.XXXXXX")"
+  selection-edges|track-feedback)
+    fixture="$(mktemp -d "$PWD/.cpp-build/$check_scope.XXXXXX")"
     ffmpeg -v error -f lavfi -i color=s=32x32:r=2 -f lavfi -i sine=frequency=440:sample_rate=48000 \
       -t 5 -ac 2 -c:v mpeg4 -c:a aac "$fixture/input.mp4"
-    .cpp-build/UIChecks --track-feedback-checks --render-preview "$fixture/ui.png" &
+    .cpp-build/UIChecks "--$check_scope-checks" --render-preview "$fixture/ui.png" &
     ui_pid=$!
     for ((i=0; i<200; ++i)); do
       [[ -e "$fixture/ready-to-save" ]] && break

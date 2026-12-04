@@ -11,6 +11,116 @@
 }
 @end
 @implementation SKApp (FeedbackChecks)
+- (void)runSelectionEdgeChecks {
+    auto check = [](bool pass, const char *message) {
+        if (!pass) throw std::runtime_error(message);
+        std::cout << "PASS " << message << std::endl;
+    };
+    auto wait = [](auto ready) {
+        NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:12];
+        while (!ready() && limit.timeIntervalSinceNow > 0)
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.015]];
+        if (!ready()) throw std::runtime_error("UI operation timed out");
+    };
+    try {
+        NSString *dir = self.renderPath.stringByDeletingLastPathComponent;
+        NSURL *url = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"input.mp4"]];
+        NSData *original = [NSData dataWithContentsOfURL:url];
+        [self loadURL:url];
+        wait([&]{ return !self.busy; });
+        Frame n = editor.state.audio.frames();
+        check(n && editor.state.audio.rate == 48000, "open the 48 kHz stereo fixture");
+        auto rev = editor.state.audio.revision;
+        self.root.units.selectedSegment = 1;
+        SKWave *w = self.root.wave;
+        [self.root layoutSubtreeIfNeeded];
+        const double y = [w volumeY:0 lane:1];
+        auto mouse = [&](NSEventType type, double x, double offsetY = 0, NSEventModifierFlags flags = 0) {
+            return [NSEvent mouseEventWithType:type location:[w convertPoint:NSMakePoint(x,y+offsetY) toView:nil]
+                modifierFlags:flags timestamp:0 windowNumber:self.window.windowNumber context:nil
+                eventNumber:1 clickCount:1 pressure:1];
+        };
+        auto matches = [&](Frame a, Frame b) {
+            return editor.state.selection.begin == a && editor.state.selection.end == b &&
+                   self.root.timeFields[0].stringValue.longLongValue == a && self.root.timeFields[1].stringValue.longLongValue == b &&
+                   self.root.timeFields[2].stringValue.longLongValue == b-a;
+        };
+        auto x = [&](Frame f){ return [w xAt:f]; };
+        [w mouseDown:mouse(NSEventTypeLeftMouseDown,x(n/4),-22)];
+        [w mouseDragged:mouse(NSEventTypeLeftMouseDragged,x(3*n/4),-22)];
+        [w mouseUp:mouse(NSEventTypeLeftMouseUp,x(3*n/4),-22)];
+        check(matches(n/4,3*n/4), "create an ordinary range");
+        [w mouseMoved:mouse(NSEventTypeMouseMoved,x(n/4)+4)];
+        check(NSCursor.currentCursor == NSCursor.resizeLeftRightCursor, "edge wins over lower channel gain line");
+        [w mouseMoved:mouse(NSEventTypeMouseMoved,x(n/4),0,NSEventModifierFlagOption)];
+        check(NSCursor.currentCursor == automationEraserCursor(), "Option still selects the eraser");
+        self.muted = YES;
+        [self playFrom:n/4 range:editor.state.selection document:editor.state.audio preview:NO];
+        auto session = generation;
+        [w mouseDown:mouse(NSEventTypeLeftMouseDown,x(n/4)+4)];
+        check(matches(n/4,3*n/4), "grabbing within tolerance does not move a boundary");
+        [w mouseDragged:mouse(NSEventTypeLeftMouseDragged,x(n/8)+4)];
+        check(matches(n/8,3*n/4), "left drag updates all three inspector fields before mouse-up");
+        [w mouseUp:mouse(NSEventTypeLeftMouseUp,x(n/8)+4)];
+        [w mouseDown:mouse(NSEventTypeLeftMouseDown,x(3*n/4))];
+        [w mouseDragged:mouse(NSEventTypeLeftMouseDragged,x(n/2))];
+        [w mouseUp:mouse(NSEventTypeLeftMouseUp,x(n/2))];
+        check(matches(n/8,n/2) && self.playing && session == generation &&
+              editor.state.audio.revision == rev && editor.state.volume.points.empty(),
+              "right drag keeps the left fixed and does not interrupt playback or edit samples");
+        [self stop];
+        NSButton *play = [NSButton new]; play.tag = 30;
+        [self command:play];
+        check(self.playing && playRange.begin == n/8 && playRange.end == n/2, "next audition uses adjusted range");
+        [self stop];
+        editor.viewStart = n/4; editor.viewLength = n/2; [self refresh];
+        check(![w selectionEdgeAt:NSMakePoint([w left],y)], "offscreen boundary is not pinned to viewport");
+        [w mouseDown:mouse(NSEventTypeLeftMouseDown,x(n/2))];
+        [w mouseDragged:mouse(NSEventTypeLeftMouseDragged,x(0))];
+        [w mouseUp:mouse(NSEventTypeLeftMouseUp,x(0))];
+        check(matches(n/8,n/8+1), "crossing the anchor preserves one sample and the fixed endpoint");
+        editor.fit(); [self select:{n/4,3*n/4}];
+        [w mouseDown:mouse(NSEventTypeLeftMouseDown,x(n/2),-22)];
+        check(w.exportCandidate, "interior remains available for drag-out");
+        [w mouseUp:mouse(NSEventTypeLeftMouseUp,x(n/2),-22)];
+
+        [self saveCopy]; wait([&]{return self.savePanel && self.window.attachedSheet;});
+        check(self.outputRatePicker.selectedItem.tag == 48000 && self.outputRatePicker.numberOfItems == 4,
+              "copy panel defaults to source rate and offers 32, 44.1, 48 and 96 kHz");
+        for (int rate : {32000,44100,96000}) {
+            [self.outputRatePicker selectItemWithTag:rate];
+            [self copyRateChanged:self.outputRatePicker];
+            check(!formats.empty() && std::all_of(formats.begin(),formats.end(),[&](auto &e) {
+                return e.format.mSampleRate == rate;
+            }), "format choices follow output rate");
+        }
+        auto wav = std::find_if(formats.begin(),formats.end(),[](auto &e) {
+            return e.container == kAudioFileWAVEType && e.bits == 24;
+        });
+        check(wav != formats.end(), "24-bit WAV available at 96 kHz");
+        [self.formatPicker.menu performActionForItemAtIndex:wav-formats.begin()];
+        [NSData.data writeToFile:[dir stringByAppendingPathComponent:@"ready-to-save"] atomically:YES];
+        wait([&]{return !self.savePanel && !self.busy;});
+        auto copy = readAudio(std::filesystem::path(str(dir)) / "input-副本.wav");
+        check(copy.rate == 96000 && copy.channels == 2 && copy.frames() == n*2 &&
+              std::abs(copy.peak({30000,60000},0).high-editor.state.audio.peak({15000,30000},0).high) < .003 &&
+              [original isEqualToData:[NSData dataWithContentsOfURL:url]], "save and read 96 kHz stereo with original duration, level and source intact");
+        // Drag-out shares the sample-rate converter but has its own format and edge fades.
+        auto clip = exportClip(copy,{0,9600});
+        check(clip.rate == 48000 && clip.channels == 2 && clip.frames() == 4800 &&
+              clip.samples({0,1})[0] == 0 && clip.samples({4799,4800})[1] == 0,
+              "drag-out keeps 48 kHz stereo duration and edge fades");
+        [self saveCopy]; wait([&]{return self.savePanel && self.window.attachedSheet;});
+        check(self.outputRatePicker.selectedItem.tag == 48000, "next copy again defaults to source rate");
+        [self.savePanel cancel:nil];
+        wait([&]{return !self.savePanel;});
+        self.allowQuit = YES;
+        [NSApp terminate:nil];
+    } catch (const std::exception &e) {
+        std::cerr << "Selection and copy check failed: " << e.what() << std::endl;
+        std::exit(1);
+    }
+}
 - (void)runTrackFeedbackChecks {
     auto check = [](bool pass, const char *name) {
         if (!pass) throw std::runtime_error(name);
