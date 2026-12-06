@@ -132,6 +132,7 @@ static void textIn(NSString *, NSRect, CGFloat, NSColor *, BOOL, BOOL, NSTextAli
     AutomationCurve volumeDraft;
     BOOL volumeEditing, volumeChanged, volumeEraseGesture;
     NSInteger volumePoint, volumeLane;
+    double volumeDragStartY, volumeDragStartDB;
 }
 @property(weak) SKApp *owner;
 @property BOOL overview;
@@ -1468,7 +1469,7 @@ static NSComboBox *keyPicker(NSRect);
         else
             path = std::filesystem::path(str(NSHomeDirectory())) /
                    "Library/Application Support/WaveStudio/使用建议.md";
-        notesStore = std::make_unique<Notes>(path, "0.30.0-cpp");
+        notesStore = std::make_unique<Notes>(path, "0.30.1-cpp");
     } catch (const std::exception &e) {
         self.status = ns(e.what());
     }
@@ -2501,7 +2502,7 @@ static NSComboBox *keyPicker(NSRect);
         v.layer.borderColor = color(1, 1, 1, .18).CGColor;
         v.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
         self.notesOverlay = v;
-        NSTextField *title = field(@"使用建议 · v0.30.0", 17);
+        NSTextField *title = field(@"使用建议 · v0.30.1", 17);
         title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         title.frame = NSMakeRect(16, 412, 578, 24);
         [v addSubview:title];
@@ -2537,7 +2538,7 @@ static NSComboBox *keyPicker(NSRect);
         [self.notesText setAccessibilityLabel:@"使用建议正文"];
         scroll.documentView = self.notesText;
         [v addSubview:scroll];
-        self.notesStatus = field(@"已保存 · v0.30.0", 11);
+        self.notesStatus = field(@"已保存 · v0.30.1", 11);
         self.notesStatus.textColor = NSColor.secondaryLabelColor;
         self.notesStatus.frame = NSMakeRect(16, 16, 470, 20);
         [v addSubview:self.notesStatus];
@@ -2642,7 +2643,7 @@ static NSComboBox *keyPicker(NSRect);
     if (tag == 1) {
         [NSApp orderFrontStandardAboutPanelWithOptions:@{
             NSAboutPanelOptionApplicationName : @"声刻 C++",
-            NSAboutPanelOptionApplicationVersion : @"0.30.0 开发预览"
+            NSAboutPanelOptionApplicationVersion : @"0.30.1 开发预览"
         }];
         return;
     }

@@ -185,7 +185,7 @@
         // Pending transposition must read compensation BEFORE Stretch and the limiter.
         std::vector<float> tone(48000 * 8 * 2);
         for (size_t i = 0; i < tone.size() / 2; ++i) {
-            tone[i * 2] = .2 * std::sin(i * 440 * 6.283185307179586 / 48000);
+            tone[i * 2] = .4 * std::sin(i * 440 * 6.283185307179586 / 48000);
             tone[i * 2 + 1] = tone[i * 2] * .5;
         }
         auto music = Document::from(48000, 2, tone);
@@ -201,7 +201,7 @@
         token = generation;
         auto stream = keyStream;
         [wave mouseDown:event(NSEventTypeLeftMouseDown, 0)];
-        [wave mouseDragged:event(NSEventTypeLeftMouseDragged, 18)];
+        [wave mouseDragged:event(NSEventTypeLeftMouseDragged, 12)];
         keyScheduledSamples.clear();
         pump(.65);
         check(self.playing && keyStream == stream && generation == token,
@@ -211,7 +211,7 @@
             peak = std::max(peak, std::abs(v));
         check(peak > .4 && peak <= pitchPeakCeiling + 1e-5,
               "amplified pitch input remains limited instead of boosting protected output");
-        [wave mouseUp:event(NSEventTypeLeftMouseUp, 18)];
+        [wave mouseUp:event(NSEventTypeLeftMouseUp, 12)];
         finish();
         check(self.playing && keyStream == stream && generation == token,
               "pitch playback also survives final background commit");

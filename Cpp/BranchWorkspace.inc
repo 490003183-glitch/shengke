@@ -1,5 +1,7 @@
 #include "BranchPreset.hpp"
-@interface SKBranchCanvas : NSView
+@interface SKBranchCanvas : NSView {
+    double gainDragStartY, gainDragStartDB;
+}
 @property(weak) SKApp *owner;
 @property NSInteger track, dragging;
 @property NSTrackingArea *automationTracking;
@@ -168,7 +170,7 @@ static NSString *branchValue(double v, bool gain) {
     return [self parameter] ? [self parameter]->minimum : branchSilenceDB;
 }
 - (double)maximum {
-    return [self parameter] ? [self parameter]->maximum : 18;
+    return [self parameter] ? [self parameter]->maximum : branchFaderMaxDB;
 }
 - (double)xAt:(Frame)f {
     return 8 + (f - self.owner->branchViewStart) / self.owner->branchViewLength *
@@ -182,13 +184,13 @@ static NSString *branchValue(double v, bool gain) {
 }
 - (double)yAt:(double)v {
     double position = [self parameter] ? (v - [self minimum]) / ([self maximum] - [self minimum])
-                                       : branchGainPosition(v);
+                                       : faderPosition(v);
     return 18 + position * (self.bounds.size.height - 44);
 }
 - (double)valueAt:(double)y {
     double position = std::clamp((y - 18) / (self.bounds.size.height - 44), 0., 1.);
     double v = [self parameter] ? [self minimum] + position * ([self maximum] - [self minimum])
-                                : branchGainAtPosition(position);
+                                : faderDBAtPosition(position);
     if ([self parameter] && [self parameter]->discrete)
         v = std::round(v);
     return v;
@@ -289,7 +291,8 @@ static NSString *branchValue(double v, bool gain) {
         (![self parameter] || [self parameter]->automatable)) {
         auto *c = [self curve];
         Frame frame = [self frameAt:p.x];
-        c->put(frame, onLine ? c->at(frame) : [self valueAt:p.y]);
+        double value = onLine ? c->at(frame) : [self valueAt:p.y];
+        c->put(frame, [self parameter] ? value : std::min(value, branchFaderMaxDB));
         for (size_t i = 0; i < c->points.size(); ++i)
             if (c->points[i].frame == frame)
                 self.dragging = i;
@@ -297,6 +300,10 @@ static NSString *branchValue(double v, bool gain) {
             [self.owner branchEffectsChanged];
         else
             [self.owner branchChanged];
+    }
+    if (self.dragging >= 0 && ![self parameter]) {
+        gainDragStartY = p.y;
+        gainDragStartDB = [self curve]->points[self.dragging].value;
     }
     if (self.dragging < 0) {
         [self.owner seekBranch:[self frameAt:p.x]];
@@ -320,7 +327,12 @@ static NSString *branchValue(double v, bool gain) {
                    : self.owner->parallelRange.size() - 1;
     auto &point = curve->points[self.dragging];
     point.frame = std::clamp([self frameAt:p.x], lo, hi);
-    point.value = [self valueAt:p.y];
+    if ([self parameter]) {
+        point.value = [self valueAt:p.y];
+    } else {
+        const double dy = p.y - gainDragStartY;
+        point.value = dy == 0 ? gainDragStartDB : [self valueAt:[self yAt:gainDragStartDB] + dy];
+    }
     if (!self.owner.playing && !self.owner.paused) self.owner->branchCursor = point.frame;
     if ([self parameter])
         [self.owner branchEffectsChanged];
@@ -746,7 +758,7 @@ static NSString *branchValue(double v, bool gain) {
                          valid                   ? @" · 已选节点"
                          : curve->points.empty() ? @" · 基值"
                                                  : @" · 光标位置",
-                         parameter ? ns("（" + parameter->unit + "）") : @"（dB，−∞ 至 +18）"];
+                         parameter ? ns("（" + parameter->unit + "）") : @"（dB，−∞ 至 +12）"];
     if (!self.branchPointTime.currentEditor)
         self.branchPointTime.stringValue =
             [NSString stringWithFormat:@"%.6f", (f + parallelRange.begin) / parallelSource.rate];
@@ -770,12 +782,18 @@ static NSString *branchValue(double v, bool gain) {
                value = branchNumber(self.branchPointValue.stringValue,
                                     [row.canvas parameter] == nullptr);
         Frame f = llround(seconds * parallelSource.rate) - parallelRange.begin;
-        if (f < 0 || f >= parallelRange.size() || value < [row.canvas minimum] ||
-            value > [row.canvas maximum])
+        NSInteger selected = self.branchSelectedPoint;
+        // A time-only edit keeps the original precision, including legacy boosts above +12 dB.
+        bool moveOnly = sender == self.branchPointTime && selected >= 0 &&
+                        selected < NSInteger(curve->points.size()) &&
+                        [self.branchPointValue.stringValue isEqualToString:
+                            branchValue(curve->points[selected].value, [row.canvas parameter] == nullptr)];
+        if (moveOnly) value = curve->points[selected].value;
+        if (f < 0 || f >= parallelRange.size() || (!moveOnly &&
+            (value < [row.canvas minimum] || value > [row.canvas maximum])))
             throw std::runtime_error("节点时间或数值超出当前范围。");
         if ([row.canvas parameter] && [row.canvas parameter]->discrete)
             value = std::round(value);
-        NSInteger selected = self.branchSelectedPoint;
         if ([row.canvas parameter] && ![row.canvas parameter]->automatable) {
             curve->points.clear();
             curve->value = value;

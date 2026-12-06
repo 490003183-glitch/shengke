@@ -1,6 +1,6 @@
 # 声刻 · Shengke
 
-Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.30.0 — C++ development preview.**
+Native macOS audio editor with a C++17 editing and file I/O core, plus an Objective-C++ bridge to AppKit and AVFoundation. **Version 0.30.1 — C++ development preview.**
 
 声刻是一款 Mac 单文件音频编辑器。编辑、文件读写、调性识别与转调使用 C++17，原生窗口、菜单、拖放和播放录音通过 Objective-C++ 连接 macOS；新应用不编译 Swift。直接从 Finder 打开音频，完成剪辑和试听后保存；不使用工程文件。
 
@@ -8,7 +8,7 @@ Native macOS audio editor with a C++17 editing and file I/O core, plus an Object
 
 实际运行界面：上方为全曲总览，中间为左右声道波形，右侧可精确设置选区并处理音频，底部提供试听和电平显示。
 
-[下载 macOS 安装包（Apple Silicon，macOS 14+）](https://github.com/490003183-glitch/shengke/releases/tag/v0.30.0)
+[下载 macOS 安装包（Apple Silicon 和 Intel，macOS 14+）](https://github.com/490003183-glitch/shengke/releases/tag/v0.30.1)
 
 Key块右键的目标框提供独立半音数值框和−／＋按钮，每次调整1半音，同步显示目标调号。点击「设置目标」确认，再统一「执行移调」；数字偏移保留跨八度数值。
 
@@ -171,6 +171,6 @@ CI 默认构建 C++ 应用并验证签名，不自动运行完整测试；完整
 
 本项目独立实现，不隶属于 Felt Tip，也未获其背书。参考软件的手册、截图、图标和源代码不随仓库发布。
 
-单轨补偿线支持边播放边调整：声音、主波形和总览同步，10 ms平滑，松手后台提交为一次可撤销编辑。
+单轨与分路的音量补偿线沿用轨道推子的刻度。中线为 0 dB，上半程中点为 +6 dB，顶部为 +12 dB，下半程中点约为 −8.3 dB，底端静音。单轨补偿线支持边播放边调整：声音、主波形和总览同步，10 ms平滑，松手后台提交为一次可撤销编辑。
 
 最右侧常驻[实时响度表](docs/Loudness.md)，显示瞬时 M、短时 S 和本次播放累计 I（LUFS）；暂停保留，可重置，监听音量不影响读数。

@@ -42,16 +42,7 @@ inline void AutomationCurve::put(int64_t frame, double v) {
 inline double branchGain(double db) {
     return db <= branchSilenceDB ? 0 : std::pow(10., std::min(18., db) / 20);
 }
-inline double branchGainPosition(double db) {
-    return db <= 0 ? .5 * (std::clamp(db, branchSilenceDB, 0.) - branchSilenceDB) / -branchSilenceDB
-                   : .5 + .5 * std::clamp(db, 0., 18.) / 18.;
-}
-inline double branchGainAtPosition(double p) {
-    p = std::clamp(p, 0., 1.);
-    return p <= .5 ? branchSilenceDB * (1 - 2 * p) : (p - .5) * 36;
-}
-// Position is independent of automation values. Match the slope at unity and
-// reserve most of the lower travel for the attenuation used when mixing.
+// Shared vertical scale for track faders and volume automation. Audio curves store dB.
 constexpr double branchFaderMaxDB = 12;
 inline double faderPosition(double db) {
     if (db >= 0) return .5 + .5 * std::min(db, branchFaderMaxDB) / branchFaderMaxDB;

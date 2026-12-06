@@ -145,8 +145,8 @@ int main() {
                 jump = std::max(jump, double(std::abs(ramp[i] - ramp[i - 2])));
             check(ramp[0] > .24 && ramp.back() == 0 && jump < .001,
                   "live mute uses smooth 10-ms ramp to exact silence");
-            check(branchGainPosition(0) == .5 && branchGainAtPosition(.5) == 0 &&
-                      branchGainAtPosition(0) == branchSilenceDB && branchGainAtPosition(1) == 18,
+            check(faderPosition(0) == .5 && faderDBAtPosition(.5) == 0 &&
+                      faderDBAtPosition(0) == branchSilenceDB && faderDBAtPosition(1) == 12,
                   "center-zero fader and envelope mapping");
             auto &parameters = live.tracks[1].effects[0].parameters;
             for (auto &p : parameters)

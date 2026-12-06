@@ -61,7 +61,7 @@
             @"format" : @"shengke.branch-preset",
             @"version" : @1,
             @"frames" : @101,
-            @"graph" : graphJSON(graph)
+            @"graph" : @{@"version": @4, @"tracks": graphJSON(graph)[@"tracks"]}
         },
                                            9999);
         check(legacy.tracks[0].faderDB == -3 && legacy.tracks[0].gain.points.empty() &&
@@ -150,9 +150,9 @@
         [self refresh];
         [self.root layoutSubtreeIfNeeded];
         SKWave *wave = self.root.wave;
-        auto event = [&](NSEventType type, double x, double y, NSInteger clicks) {
+        auto event = [&](NSEventType type, double x, double y, NSInteger clicks, NSView *view = nil) {
             return [NSEvent mouseEventWithType:type
-                                      location:[wave convertPoint:NSMakePoint(x, y) toView:nil]
+                                      location:[(view ?: wave) convertPoint:NSMakePoint(x, y) toView:nil]
                                  modifierFlags:0
                                      timestamp:0
                                   windowNumber:self.window.windowNumber
@@ -165,6 +165,28 @@
         double x = [wave xAt:48000], y = [wave volumeY:0 lane:0];
         double laneHeight = (wave.bounds.size.height - 42) / editor.state.audio.channels;
         check(std::abs(y - (34 + laneHeight / 2)) < 1e-9, "single-track zero line centered");
+        for (int lane = 0; lane < editor.state.audio.channels; ++lane) {
+            double bottom = 34 + (lane+1)*laneHeight - 4, travel = laneHeight - 8;
+            check([wave volumeValue:bottom lane:lane] == branchSilenceDB &&
+                  std::abs([wave volumeValue:bottom-.25*travel lane:lane] + 8.314) < .01 &&
+                  std::abs([wave volumeValue:bottom-.75*travel lane:lane] - 6) < 1e-9 &&
+                  [wave volumeValue:bottom-travel-10 lane:lane] == branchFaderMaxDB,
+                  "both stereo lanes use the physical fader scale and clamp at +12");
+        }
+        AutomationCurve legacyBoost;
+        legacyBoost.points = {{48000, 16}};
+        editor.setVolumeCurve(legacyBoost);
+        [self refresh];
+        double top = [wave volumeY:12 lane:0];
+        [wave mouseDown:event(NSEventTypeLeftMouseDown, x, top+2, 1)];
+        [wave mouseDragged:event(NSEventTypeLeftMouseDragged, x+15, top+2, 1)];
+        [wave mouseUp:event(NSEventTypeLeftMouseUp, x+15, top+2, 1)];
+        while (self.volumeCommitPending)
+            [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.005]];
+        check(editor.state.volume.points.size() == 1 && editor.state.volume.points[0].value == 16 &&
+              editor.state.volume.points[0].frame > 48000, "horizontal drag preserves legacy gain");
+        editor.load(original);
+        [self refresh];
         [wave mouseDown:event(NSEventTypeLeftMouseDown, x, y, 2)];
         [wave mouseDragged:event(NSEventTypeLeftMouseDragged, x, [wave volumeY:-6 lane:0], 1)];
         check(editor.state.audio.revision == original.revision,
@@ -211,6 +233,32 @@
         check(!self.branchBusy && self.playing && branchLivePlayback,
               "related worker renders aligned stems");
         uint64_t token = generation;
+        for (SKBranchTrack *row in self.branchTracks) {
+            double height = row.canvas.bounds.size.height - 44;
+            check([row.canvas valueAt:14] == branchSilenceDB &&
+                  std::abs([row.canvas valueAt:18+.25*height]+8.314) < .01 &&
+                  std::abs([row.canvas valueAt:18+.75*height]-6) < 1e-9 &&
+                  [row.canvas valueAt:18+height+10] == branchFaderMaxDB,
+                  "split track curve matches fader at silence, quarter, three quarters and top");
+        }
+        SKBranchCanvas *canvas = a.canvas;
+        double nodeX = [canvas xAt:48000];
+        double nodeY = [canvas yAt:-9];
+        double boostY = 18 + .75 * (canvas.bounds.size.height - 44);
+        [canvas mouseDown:event(NSEventTypeLeftMouseDown, nodeX, nodeY, 1, canvas)];
+        [canvas mouseDragged:event(NSEventTypeLeftMouseDragged, nodeX, boostY, 1, canvas)];
+        [canvas mouseUp:event(NSEventTypeLeftMouseUp, nodeX, boostY, 1, canvas)];
+        check(self.playing && generation == token &&
+              std::abs(branchGraph.tracks[0].gain.points[1].value - 6) < 1e-8 &&
+              std::abs(self.branchPointValue.doubleValue - 6) < .001 && a.fader.doubleValue == faderPosition(-6),
+              "audition continues while dragging a gain node; readout follows and static fader stays put");
+        self.branchPointValue.stringValue = @"13";
+        [self branchPointChanged:self.branchPointValue];
+        check(self.branchInputInvalid && std::abs(branchGraph.tracks[0].gain.points[1].value - 6) < 1e-8,
+              "numeric entry rejects gain above +12");
+        self.branchPointValue.stringValue = @"12";
+        [self branchPointChanged:self.branchPointValue];
+        check(branchGraph.tracks[0].gain.points[1].value == 12, "numeric entry accepts +12");
         a.mute.state = NSControlStateValueOn;
         [a controlChanged:a.mute];
         check(self.playing && generation == token, "Mute continues playback");

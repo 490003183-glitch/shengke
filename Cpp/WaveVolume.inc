@@ -2,11 +2,11 @@
 // retained source, so editing a node twice never compounds the previous gain.
 - (double)volumeY:(double)db lane:(NSInteger)lane {
     double height = (self.bounds.size.height - 42) / self.owner->editor.state.audio.channels;
-    return 34 + lane * height + 4 + (1 - branchGainPosition(db)) * (height - 8);
+    return 34 + lane * height + 4 + (1 - faderPosition(db)) * (height - 8);
 }
 - (double)volumeValue:(double)y lane:(NSInteger)lane {
     double height = (self.bounds.size.height - 42) / self.owner->editor.state.audio.channels;
-    return branchGainAtPosition(1 - (y - 34 - lane * height - 4) / (height - 8));
+    return faderDBAtPosition(1 - (y - 34 - lane * height - 4) / (height - 8));
 }
 - (AutomationCurve *)volumeCurve {
     return volumeEditing ? &volumeDraft : &self.owner->editor.state.volume;
@@ -50,7 +50,8 @@
                 bezierPathWithOvalInRect:NSMakeRect(x - 4, [self volumeY:p.value lane:lane] - 4, 8,
                                                     8)] fill];
         }
-        double value = c->at([self frameAt:[self left]]);
+        double value = volumeEditing && volumePoint >= 0 && volumePoint < NSInteger(c->points.size())
+                           ? c->points[volumePoint].value : c->at([self frameAt:[self left]]);
         label(value <= branchSilenceDB ? @"补偿 −∞"
                                        : [NSString stringWithFormat:@"补偿 %+.1f dB", value],
               NSMakePoint([self left] + 5, [self volumeY:value lane:lane] - 17), 10,
@@ -76,12 +77,14 @@
     volumePoint = hit;
     if (hit == -1) {
         Frame f = std::min([self frameAt:p.x], self.owner->editor.state.audio.frames() - 1);
-        volumeDraft.put(f, volumeDraft.at(f)); // Click preserves the current envelope exactly.
+        volumeDraft.put(f, std::min(volumeDraft.at(f), branchFaderMaxDB));
         for (size_t i = 0; i < volumeDraft.points.size(); ++i)
             if (volumeDraft.points[i].frame == f)
                 volumePoint = i;
         volumeChanged = YES;
     }
+    volumeDragStartY = p.y;
+    volumeDragStartDB = volumePoint < 0 ? volumeDraft.value : volumeDraft.points[volumePoint].value;
     [self previewVolume];
     return YES;
 }
@@ -89,7 +92,9 @@
     if (self.owner.volumeCommitPending)
         return;
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    double db = [self volumeValue:p.y lane:volumeLane];
+    const double dy = p.y - volumeDragStartY;
+    const double db = dy == 0 ? volumeDragStartDB :
+        [self volumeValue:[self volumeY:volumeDragStartDB lane:volumeLane] + dy lane:volumeLane];
     if (volumePoint < 0)
         volumeDraft.value = db;
     else {
